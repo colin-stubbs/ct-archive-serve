@@ -18,12 +18,12 @@ import (
 
 func main() {
 	var (
-		help    = flag.Bool("h", false, "Show help")
-		helpLong = flag.Bool("help", false, "Show help")
-		verbose = flag.Bool("v", false, "Enable verbose logging (log successful HTTP requests)")
+		help        = flag.Bool("h", false, "Show help")
+		helpLong    = flag.Bool("help", false, "Show help")
+		verbose     = flag.Bool("v", false, "Enable verbose logging (log successful HTTP requests)")
 		verboseLong = flag.Bool("verbose", false, "Enable verbose logging (log successful HTTP requests)")
-		debug   = flag.Bool("d", false, "Enable debug logging")
-		debugLong = flag.Bool("debug", false, "Enable debug logging")
+		debug       = flag.Bool("d", false, "Enable debug logging")
+		debugLong   = flag.Bool("debug", false, "Enable debug logging")
 	)
 	flag.Parse()
 
@@ -39,6 +39,20 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_FOLDER_PATTERN\n")
 		_, _ = fmt.Fprintf(os.Stdout, "    Glob pattern for matching log folders, must end with '*' (default: ct_*)\n")
 		_, _ = fmt.Fprintf(os.Stdout, "    Example: ct_* matches folders like ct_digicert_nessie_2022/\n\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_BACKEND\n")
+		_, _ = fmt.Fprintf(os.Stdout, "    Where zip parts live: local (CT_ARCHIVE_PATH) or s3 (default: local)\n\n")
+		_, _ = fmt.Fprintf(os.Stdout, "S3 Backend (CT_ARCHIVE_BACKEND=s3), objects <prefix>/<folder>/NNN.zip:\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_ENDPOINT    Endpoint URL; the scheme selects TLS (e.g. https://s3.example.net)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_BUCKET      Bucket name\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_PREFIX      Key prefix of the archive folders (default: bucket root)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_REGION      Region (optional)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_ACCESS_KEY_ID, CT_ARCHIVE_S3_SECRET_ACCESS_KEY\n")
+		_, _ = fmt.Fprintf(os.Stdout, "                            Credentials; anonymous without them, which usually cannot list the bucket\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_PATH_STYLE  Path-style addressing (default: true)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_MAX_CONNS   Keep-alive connection pool size (default: 256)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_TIMEOUT     Per-request timeout (default: 10s)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "  CT_ARCHIVE_S3_LOG_PREFIX  Prefix added to folder names to form log names (e.g. ipng_)\n")
+		_, _ = fmt.Fprintf(os.Stdout, "    Folders are matched by CT_ARCHIVE_FOLDER_PATTERN; set it to * for unprefixed folders.\n\n")
 		_, _ = fmt.Fprintf(os.Stdout, "Refresh Intervals:\n")
 		_, _ = fmt.Fprintf(os.Stdout, "  CT_LOGLISTV3_JSON_REFRESH_INTERVAL\n")
 		_, _ = fmt.Fprintf(os.Stdout, "    Interval for refreshing /logs.v3.json (default: 10m)\n")
@@ -110,9 +124,27 @@ func main() {
 	reg := prometheus.NewRegistry()
 	metrics := ctarchiveserve.NewMetrics(reg)
 
+	// Select the archive backend: where zip parts are discovered and read.
+	var (
+		store  ctarchiveserve.PartStore
+		lister ctarchiveserve.PartLister
+	)
+	switch cfg.ArchiveBackend {
+	case "s3":
+		s3, s3Err := ctarchiveserve.NewS3StoreFromConfig(cfg.S3)
+		if s3Err != nil {
+			logger.Error("Failed to initialize S3 archive backend", "error", s3Err)
+			os.Exit(1)
+		}
+		store, lister = s3, s3
+	default:
+		store = ctarchiveserve.NewLocalPartStore()
+		lister = ctarchiveserve.NewLocalPartLister(cfg.ArchivePath, cfg.ArchiveFolderPrefix)
+	}
+	logger.Info("Archive backend", "backend", cfg.ArchiveBackend, "archive", fmt.Sprint(lister))
+
 	// Initialize archive index
-	logger.Debug("Initializing archive index", "archive_path", cfg.ArchivePath)
-	archiveIndex, err := ctarchiveserve.NewArchiveIndex(cfg, logger, metrics)
+	archiveIndex, err := ctarchiveserve.NewArchiveIndexWithLister(cfg, lister, logger, metrics)
 	if err != nil {
 		logger.Error("Failed to initialize archive index", "error", err)
 		os.Exit(1)
@@ -128,7 +160,7 @@ func main() {
 	// Initialize the part cache: opened zip parts and their central directory
 	// indexes. Loading an index is also the zip integrity check.
 	logger.Debug("Initializing zip part cache", "max_open", cfg.ZipCacheMaxOpen, "max_concurrent_opens", cfg.ZipCacheMaxConcurrentOpens, "fail_ttl", cfg.ZipIntegrityFailTTL)
-	partCache := ctarchiveserve.NewPartCache(ctarchiveserve.NewLocalPartStore(), ctarchiveserve.PartCacheOptions{
+	partCache := ctarchiveserve.NewPartCache(store, ctarchiveserve.PartCacheOptions{
 		MaxOpen:            cfg.ZipCacheMaxOpen,
 		MaxConcurrentLoads: cfg.ZipCacheMaxConcurrentOpens,
 		FailTTL:            cfg.ZipIntegrityFailTTL,

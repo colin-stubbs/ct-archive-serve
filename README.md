@@ -144,6 +144,20 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
 
+### S3 Backend
+
+With `CT_ARCHIVE_BACKEND=s3` the zip parts are read from an S3 bucket instead of `CT_ARCHIVE_PATH`, as objects `<prefix>/<folder>/NNN.zip`. Each part's central directory index is loaded once (one ranged GET for the tail, a second only if the directory is larger), and each tile is then one ranged GET pinned to the object's ETag. A part replaced in the bucket answers 503 once and is reloaded.
+
+- `CT_ARCHIVE_S3_ENDPOINT`: Endpoint URL; the scheme selects TLS (required)
+- `CT_ARCHIVE_S3_BUCKET`: Bucket (required)
+- `CT_ARCHIVE_S3_PREFIX`: Key prefix of the log folders (default: bucket root)
+- `CT_ARCHIVE_S3_REGION`: Region (optional)
+- `CT_ARCHIVE_S3_ACCESS_KEY_ID`, `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`: Credentials, for example from an env file (`docker run --env-file`). Without them requests are anonymous, which many stores allow for reads but not for listing.
+- `CT_ARCHIVE_S3_PATH_STYLE`: Path-style addressing (default: `true`)
+- `CT_ARCHIVE_S3_MAX_CONNS`: Keep-alive connection pool (default: `256`)
+- `CT_ARCHIVE_S3_TIMEOUT`: Per-request timeout (default: `10s`)
+- `CT_ARCHIVE_S3_LOG_PREFIX`: Prefix added to folder names to form the log names in URLs. Folders are still matched by `CT_ARCHIVE_FOLDER_PATTERN`; set it to `*` when they carry no prefix. For example `CT_ARCHIVE_FOLDER_PATTERN='*'` and `CT_ARCHIVE_S3_LOG_PREFIX=ipng_` serve folder `gouda2025h2/` as `/ipng_gouda2025h2/`.
+
 ### CLI Flags
 
 - `-h`, `--help`: Show help and exit

@@ -25,6 +25,9 @@ func (m memPart) ReadAt(_ context.Context, p []byte, off int64) error {
 	copy(p, m.b[off:])
 	return nil
 }
+func (m memPart) OpenRange(_ context.Context, off, n int64) (io.ReadCloser, error) {
+	return io.NopCloser(io.NewSectionReader(bytes.NewReader(m.b), off, n)), nil
+}
 func (m memPart) Size() int64     { return int64(len(m.b)) }
 func (m memPart) Version() string { return "mem" }
 func (m memPart) Close() error    { return nil }

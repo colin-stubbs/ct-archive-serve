@@ -28,6 +28,9 @@ type PartStore interface {
 // an error (io.ErrUnexpectedEOF). It is safe for concurrent use.
 type Part interface {
 	ReadAt(ctx context.Context, p []byte, off int64) error
+	// OpenRange streams the n bytes at off, in one request for remote stores.
+	// The caller MUST close the returned reader.
+	OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, error)
 	// Size is the part's size in bytes.
 	Size() int64
 	// Version identifies this version of the part's content (S3 ETag, or
@@ -83,6 +86,11 @@ func (p *localPart) ReadAt(_ context.Context, b []byte, off int64) error {
 		err = io.ErrUnexpectedEOF
 	}
 	return fmt.Errorf("read zip part at %d: %w", off, err)
+}
+
+// OpenRange streams n bytes at off from the file.
+func (p *localPart) OpenRange(_ context.Context, off, n int64) (io.ReadCloser, error) {
+	return io.NopCloser(io.NewSectionReader(p.f, off, n)), nil
 }
 
 func (p *localPart) Size() int64     { return p.size }

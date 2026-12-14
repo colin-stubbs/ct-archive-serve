@@ -1,3 +1,10 @@
+* 2026-12-14 - Read zip parts through a PartStore, with an S3 backend
+
+- Parse each part's central directory into a compact PartIndex (about 60 B per entry, versus several hundred for archive/zip), read entries with ReadAt, and cache open parts in a sharded, reference-counted PartCache
+- Discover log folders and parts through a PartLister
+- Added the S3 backend (CT_ARCHIVE_BACKEND=s3, CT_ARCHIVE_S3_*) using minio-go: one ranged GET per tile, pinned to the object's ETag
+- Tests: an archive/zip oracle and fuzzing for the index parser, PartCache concurrency, and local and S3 (gofakes3) backends serving every route identically
+
 * 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
 
 - Added ZipReader.OpenEntryGzip: for Deflate entries it frames the stored DEFLATE stream as a gzip member (fixed header, (*zip.File).OpenRaw bytes, then a CRC-32/ISIZE trailer from the central directory), with no inflate or recompression

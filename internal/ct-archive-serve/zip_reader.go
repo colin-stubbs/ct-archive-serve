@@ -167,12 +167,13 @@ func (zr *ZipReader) streamGzip(ctx context.Context, h *PartHandle, zipPath, ent
 	binary.LittleEndian.PutUint32(trailer[4:8], uint32(meta.uncompressedSize)) //nolint:gosec // ISIZE is defined mod 2^32
 
 	csize := int64(meta.compressedSize) //nolint:gosec // bounded by maxEntryBytes in acquireEntry
-	body := io.MultiReader(
-		bytes.NewReader(gzipHeader[:]),
-		io.NewSectionReader(partReaderAt{ctx: ctx, p: h.Part}, dataOff, csize),
-		bytes.NewReader(trailer[:]),
-	)
-	return &Entry{ReadCloser: &handleReader{Reader: body, h: h}, Size: csize + gzipFramingSize, Gzip: true}, nil
+	data, err := h.Part.OpenRange(ctx, dataOff, csize)
+	if err != nil {
+		h.Release()
+		return nil, zr.corrupt(zipPath, entryName, err)
+	}
+	body := io.MultiReader(bytes.NewReader(gzipHeader[:]), data, bytes.NewReader(trailer[:]))
+	return &Entry{ReadCloser: &handleReader{Reader: body, data: data, h: h}, Size: csize + gzipFramingSize, Gzip: true}, nil
 }
 
 // readLocalHeader reads and checks the local file header of the entry and
@@ -204,27 +205,20 @@ func checkLocalHeader(buf []byte, name string) error {
 	return nil
 }
 
-// partReaderAt adapts a Part to io.ReaderAt for the duration of one request.
-type partReaderAt struct {
-	ctx context.Context //nolint:containedctx // scoped to one request's response body
-	p   Part
-}
-
-func (r partReaderAt) ReadAt(b []byte, off int64) (int, error) {
-	if err := r.p.ReadAt(r.ctx, b, off); err != nil {
-		return 0, err
-	}
-	return len(b), nil
-}
-
-// handleReader is a response body that holds a part until it is closed.
+// handleReader is a response body streaming from a part. It holds the part
+// until it is closed.
 type handleReader struct {
 	io.Reader
-	h *PartHandle
+	data io.Closer
+	h    *PartHandle
 }
 
 func (r *handleReader) Close() error {
+	err := r.data.Close()
 	r.h.Release()
+	if err != nil {
+		return fmt.Errorf("close entry stream: %w", err)
+	}
 	return nil
 }
 
