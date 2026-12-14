@@ -11,7 +11,7 @@ Implement `ct-archive-serve`, a native `net/http` server that serves Static-CT m
 
 ## Technical Context
 
-**Language/Version**: Go 1.25.7+  
+**Language/Version**: Go 1.27.5+  
 **Primary Dependencies**: Standard library + Prometheus client (`net/http`, `archive/zip`, `os`, `path/filepath`, `context`, `log/slog`, `github.com/prometheus/client_golang/prometheus/promhttp`) + `github.com/google/certificate-transparency-go/loglist3` (for `/logs.v3.json` validation per spec FR-006)  
 **Storage**: Local filesystem (read-only archives)  
 **Testing**: `go test ./...` (unit tests + integration tests using temp dirs and generated zip files)  
@@ -73,7 +73,7 @@ Implement `ct-archive-serve`, a native `net/http` server that serves Static-CT m
 - Lookup `<log>` in `ArchiveIndex` (no filesystem traversal)
 - Select zip part for the asset (math for tiles/data; prefer `000.zip` for shared metadata)
 - Get zip part from `ZipPartCache` (open+index on miss; reuse on hit; evict LRU on pressure) **[Phase 5: baseline opens zip on-demand]**
-- Stream-decompress only the requested entry to the HTTP response writer
+- Stream only the requested entry to the HTTP response writer: Deflate data tiles as their stored DEFLATE stream framed as gzip (no inflate, see `spec.md` `NFR-004a`), everything else decompressed
 
 ## Performance Validation Approach
 

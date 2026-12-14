@@ -141,7 +141,7 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
 - `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
-- `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of decompressed entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Higher values reduce decompression overhead for frequently accessed tiles.
+- `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
 
 ### CLI Flags
@@ -171,6 +171,7 @@ All endpoints support both `GET` and `HEAD` methods. Other methods return `405 M
   - Checkpoint: `text/plain; charset=utf-8`
   - Tiles: `application/octet-stream`
   - Issuers: `application/pkix-cert`
+- **Compression**: Data tiles stored with Deflate in the zip (as `photocamera-archiver` writes them) are sent with `Content-Encoding: gzip`. The server frames the stored DEFLATE stream as gzip and does not decompress or recompress anything. This does not depend on `Accept-Encoding`, because static-ct-api requires clients to accept gzip on data tiles. Other assets are sent uncompressed.
 - **Caching**: All archive content responses include `Cache-Control: public, max-age=31536000, immutable` since archive tiles, issuers, and checkpoints are content-addressed and never change.
 - **Error Responses**:
   - `404 Not Found`: Invalid path, missing entry, or traversal attempt
@@ -274,7 +275,7 @@ cmd/ct-archive-serve/        # CLI entrypoint
 internal/ct-archive-serve/   # Core implementation
 ```
 
-**Go Version**: Target runtime **Go 1.25.7+**
+**Go Version**: Target runtime **Go 1.27.5+**
 
 ### Local Tooling
 

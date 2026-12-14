@@ -1,11 +1,14 @@
 package ctarchiveserve
 
 import (
+	"archive/zip"
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -475,8 +478,95 @@ func TestServer_HandleDataTile_200(t *testing.T) {
 	if ct := w.Header().Get("Content-Type"); ct != "application/octet-stream" {
 		t.Errorf("Content-Type = %q, want %q", ct, "application/octet-stream")
 	}
-	if body := w.Body.String(); body != "data tile data" {
+	if ce := w.Header().Get("Content-Encoding"); ce != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want %q", ce, "gzip")
+	}
+	if cl, want := w.Header().Get("Content-Length"), strconv.Itoa(w.Body.Len()); cl != want {
+		t.Errorf("Content-Length = %q, want %q", cl, want)
+	}
+	if body := string(gunzip(t, w.Body.Bytes())); body != "data tile data" {
 		t.Errorf("body = %q, want %q", body, "data tile data")
+	}
+}
+
+// TestServer_HandleDataTile_Encoding checks that Deflate data tiles go out as
+// Content-Encoding: gzip regardless of Accept-Encoding, that Stored ones go out
+// as-is, and that HEAD reports the same headers with no body.
+func TestServer_HandleDataTile_Encoding(t *testing.T) {
+	t.Parallel()
+
+	payload := tileLikePayload(50_000)
+	tests := []struct {
+		name           string
+		method         uint16
+		httpMethod     string
+		acceptEncoding string
+		wantGzip       bool
+	}{
+		{"deflate GET gzip accepted", zip.Deflate, http.MethodGet, "gzip", true},
+		{"deflate GET no Accept-Encoding", zip.Deflate, http.MethodGet, "", true},
+		{"deflate HEAD", zip.Deflate, http.MethodHead, "", true},
+		{"store GET", zip.Store, http.MethodGet, "gzip", false},
+		{"store HEAD", zip.Store, http.MethodHead, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			logFolder := filepath.Join(root, "ct_test_log")
+			if err := os.MkdirAll(logFolder, 0o700); err != nil {
+				t.Fatalf("MkdirAll() error = %v", err)
+			}
+			mustCreateZipWithMethod(t, filepath.Join(logFolder, "000.zip"), tt.method, map[string][]byte{
+				"tile/data/x000": payload,
+			})
+
+			cfg := Config{ArchivePath: root, ArchiveFolderPattern: "ct_*", ArchiveFolderPrefix: "ct_"}
+			metrics := NewMetrics(prometheus.NewRegistry())
+			archiveIndex, err := NewArchiveIndex(cfg, NewLogger(LoggerOptions{}), metrics)
+			if err != nil {
+				t.Fatalf("NewArchiveIndex() error = %v", err)
+			}
+			server := NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(true, true), nil)
+
+			req := httptest.NewRequestWithContext(t.Context(), tt.httpMethod, "/test_log/tile/data/x000", nil)
+			if tt.acceptEncoding != "" {
+				req.Header.Set("Accept-Encoding", tt.acceptEncoding)
+			}
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			if got := w.Header().Get("Content-Encoding") == "gzip"; got != tt.wantGzip {
+				t.Fatalf("gzip = %v, want %v", got, tt.wantGzip)
+			}
+			cl, err := strconv.Atoi(w.Header().Get("Content-Length"))
+			if err != nil {
+				t.Fatalf("Content-Length %q: %v", w.Header().Get("Content-Length"), err)
+			}
+			if tt.httpMethod == http.MethodHead {
+				if w.Body.Len() != 0 {
+					t.Errorf("HEAD body length = %d, want 0", w.Body.Len())
+				}
+				if !tt.wantGzip && cl != len(payload) {
+					t.Errorf("Content-Length = %d, want %d", cl, len(payload))
+				}
+				return
+			}
+			if cl != w.Body.Len() {
+				t.Errorf("Content-Length = %d, body length = %d", cl, w.Body.Len())
+			}
+			body := w.Body.Bytes()
+			if tt.wantGzip {
+				body = gunzip(t, body)
+			}
+			if !bytes.Equal(body, payload) {
+				t.Errorf("body mismatch: %d bytes, want %d", len(body), len(payload))
+			}
+		})
 	}
 }
 

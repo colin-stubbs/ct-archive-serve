@@ -59,5 +59,7 @@ For all endpoints:
 - `GET /<log>/tile/data/<N>`
 - `GET /<log>/tile/data/<N>.p/<W>`
   - `Content-Type: application/octet-stream`
+  - `Content-Encoding: gzip` when the zip entry is Deflate-compressed (the stored DEFLATE stream framed as gzip; see `spec.md` `NFR-004a`). Sent regardless of `Accept-Encoding`. Entries stored uncompressed are sent as-is.
+  - `Content-Length` is always set.
   - `<N>` uses the standard tlog "groups-of-three" decimal path encoding (see `spec.md` `FR-008a`); it may span multiple path segments (e.g. `001/234/567`).
 

@@ -151,7 +151,11 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Errorf("GET /test_log/tile/data/x000 status = %d, want %d", w.Code, http.StatusOK)
 		}
-		if body := w.Body.String(); body != "data tile" {
+		// Data tiles are sent gzip-encoded (static-ct-api: clients MUST support it).
+		if ce := w.Header().Get("Content-Encoding"); ce != "gzip" {
+			t.Fatalf("Content-Encoding = %q, want %q", ce, "gzip")
+		}
+		if body := string(gunzip(t, w.Body.Bytes())); body != "data tile" {
 			t.Errorf("body = %q, want %q", body, "data tile")
 		}
 	})

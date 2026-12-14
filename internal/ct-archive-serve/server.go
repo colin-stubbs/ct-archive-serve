@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -313,6 +314,11 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 }
 
 // handleDataTile serves GET /<log>/tile/data/<N>[.p/<W>] per spec.md FR-002, FR-008, FR-008a.
+//
+// Deflate-compressed entries are sent as Content-Encoding: gzip by framing the
+// stored DEFLATE stream, with no inflate or recompression (see ZipReader.OpenEntryGzip).
+// static-ct-api requires clients to accept gzip on data tiles without negotiation,
+// so Accept-Encoding is not consulted.
 func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Route) {
 	if s.zipReader == nil || s.archiveIndex == nil {
 		http.Error(w, "Server not fully initialized", http.StatusInternalServerError)
@@ -333,7 +339,7 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	entry, err := s.zipReader.OpenEntryGzip(zipPath, route.EntryPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -346,17 +352,21 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	defer func() { _ = rc.Close() }()
+	defer func() { _ = entry.Close() }()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", immutableCacheControl)
+	if entry.Gzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
 	if r.Method == http.MethodHead {
 		return // HEAD: no body
 	}
 
 	bufp, _ := copyBufPool.Get().(*[]byte) //nolint:errcheck // pool New always returns *[]byte
 	defer copyBufPool.Put(bufp)
-	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
+	if _, err := io.CopyBuffer(w, entry, *bufp); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Failed to write data tile response", "log", route.Log, "index", route.TileIndex, "error", err)
 		}

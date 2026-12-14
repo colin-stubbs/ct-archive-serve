@@ -1,4 +1,4 @@
-FROM docker.io/golang:1.25.7-bookworm AS build
+FROM docker.io/golang:1.27.5-bookworm AS build
 
 WORKDIR /src
 
