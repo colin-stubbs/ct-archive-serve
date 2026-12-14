@@ -160,7 +160,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		s3Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "ct_archive_serve",
 			Name:      "s3_requests_total",
-			Help:      "S3 requests by operation (stat, get, list) and result (ok, not_found, error).",
+			Help:      "S3 requests by operation (stat, get, list) and result (ok, not_found, changed, error).",
 		}, []string{"op", "result"}),
 		s3RequestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: "ct_archive_serve",
@@ -199,7 +199,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	)
 	// Pre-create the S3 series, so they read 0 rather than being absent.
 	for _, op := range []string{"stat", "get", "list"} {
-		for _, result := range []string{"ok", "not_found", "error"} {
+		for _, result := range []string{"ok", "not_found", "changed", "error"} {
 			m.s3Requests.WithLabelValues(op, result)
 		}
 	}
@@ -322,7 +322,7 @@ func (m *Metrics) AddPartIndexBytes(delta int64) {
 }
 
 // ObserveS3Request records one S3 request. op is stat, get or list; result
-// is ok, not_found or error.
+// is ok, not_found, changed (ETag mismatch) or error.
 func (m *Metrics) ObserveS3Request(op, result string, d time.Duration) {
 	if m == nil {
 		return

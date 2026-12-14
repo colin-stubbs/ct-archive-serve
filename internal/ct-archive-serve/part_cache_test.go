@@ -1,6 +1,7 @@
 package ctarchiveserve
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -375,5 +376,78 @@ func TestPartCache_WaiterCancelReleasesRef(t *testing.T) {
 			t.Fatal("part never closed: the cancelled waiter leaked its reference")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// failingReadsStore opens parts whose reads fail with err while it is set.
+type failingReadsStore struct {
+	countingStore
+	err atomic.Pointer[error]
+}
+
+func (s *failingReadsStore) Open(ctx context.Context, key string) (Part, error) {
+	p, err := s.countingStore.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &failingReadsPart{Part: p, err: &s.err}, nil
+}
+
+type failingReadsPart struct {
+	Part
+	err *atomic.Pointer[error]
+}
+
+func (p *failingReadsPart) ReadAt(ctx context.Context, b []byte, off int64) error {
+	if e := p.err.Load(); e != nil {
+		return *e
+	}
+	return p.Part.ReadAt(ctx, b, off)
+}
+
+func (p *failingReadsPart) OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, error) {
+	if e := p.err.Load(); e != nil {
+		return nil, *e
+	}
+	return p.Part.OpenRange(ctx, off, n)
+}
+
+// TestZipReader_ReadErrors checks that a transient read error answers 503 and
+// keeps the part's index, while a read showing the part changed drops it.
+func TestZipReader_ReadErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantOpens int64
+	}{
+		{"transient", errors.New("i/o timeout"), 1},
+		{"changed", fmt.Errorf("precondition failed: %w", ErrPartChanged), 2},
+		{"truncated", io.ErrUnexpectedEOF, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "000.zip")
+			mustCreateZipWithMethod(t, path, zip.Deflate, map[string][]byte{"tile/data/000": tileLikePayload(10_000)})
+			store := &failingReadsStore{countingStore: countingStore{inner: NewLocalPartStore()}}
+			zr := NewZipReader(NewPartCache(store, PartCacheOptions{FailTTL: time.Hour}))
+
+			if _, _, err := zr.StatEntryGzip(t.Context(), path, "tile/data/000"); err != nil {
+				t.Fatal(err) // loads the index
+			}
+			store.err.Store(&tc.err)
+			if _, err := zr.OpenEntryGzip(t.Context(), path, "tile/data/000"); !errors.Is(err, ErrZipTemporarilyUnavailable) {
+				t.Fatalf("OpenEntryGzip() error = %v, want ErrZipTemporarilyUnavailable", err)
+			}
+			store.err.Store(nil)
+			e, err := zr.OpenEntryGzip(t.Context(), path, "tile/data/000")
+			if err != nil {
+				t.Fatalf("OpenEntryGzip() after recovery error = %v", err)
+			}
+			_ = e.Close()
+			if got := store.opens.Load(); got != tc.wantOpens {
+				t.Errorf("opens = %d, want %d", got, tc.wantOpens)
+			}
+		})
 	}
 }

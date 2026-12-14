@@ -14,6 +14,10 @@ import (
 // ErrNotFound indicates the requested content does not exist (404).
 var ErrNotFound = errors.New("not found")
 
+// ErrPartChanged is returned by Part reads when the stored part is no longer
+// the one that was opened, for example an S3 object replaced since.
+var ErrPartChanged = errors.New("part changed since it was opened")
+
 // gzipHeader is the fixed 10-byte gzip member header (RFC 1952) placed in front
 // of a raw DEFLATE stream: ID1 ID2 CM=8 FLG=0 MTIME=0 XFL=0 OS=255 (unknown).
 var gzipHeader = [10]byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
@@ -170,7 +174,7 @@ func (zr *ZipReader) streamGzip(ctx context.Context, h *PartHandle, zipPath, ent
 	data, err := h.Part.OpenRange(ctx, dataOff, csize)
 	if err != nil {
 		h.Release()
-		return nil, zr.corrupt(zipPath, entryName, err)
+		return nil, zr.readFailed(zipPath, entryName, err)
 	}
 	body := io.MultiReader(bytes.NewReader(gzipHeader[:]), data, bytes.NewReader(trailer[:]))
 	return &Entry{ReadCloser: &handleReader{Reader: body, data: data, h: h}, Size: csize + gzipFramingSize, Gzip: true}, nil
@@ -182,7 +186,7 @@ func (zr *ZipReader) readLocalHeader(ctx context.Context, h *PartHandle, zipPath
 	off := int64(meta.headerOffset) //nolint:gosec // bounded by the central directory offset when indexed
 	buf := make([]byte, min(int64(localHeaderLen+int(meta.nameLen)), h.Index.size-off))
 	if err := h.Part.ReadAt(ctx, buf, off); err != nil {
-		return 0, zr.corrupt(zipPath, entryName, err)
+		return 0, zr.readFailed(zipPath, entryName, err)
 	}
 	if err := checkLocalHeader(buf, entryName); err != nil {
 		return 0, zr.corrupt(zipPath, entryName, err)
@@ -338,7 +342,7 @@ func (zr *ZipReader) readRaw(ctx context.Context, h *PartHandle, zipPath, entryN
 	want := min(int64(localHeaderLen+nameLen+localHeaderSlack+csize), h.Index.size-off)
 	buf := make([]byte, int(want)+tail)
 	if err := h.Part.ReadAt(ctx, buf[:want], off); err != nil {
-		return nil, zr.corrupt(zipPath, entryName, err)
+		return nil, zr.readFailed(zipPath, entryName, err)
 	}
 	if err := checkLocalHeader(buf[:want], entryName); err != nil {
 		return nil, zr.corrupt(zipPath, entryName, err)
@@ -356,13 +360,23 @@ func (zr *ZipReader) readRaw(ctx context.Context, h *PartHandle, zipPath, entryN
 	}
 	out := make([]byte, head+csize+tail)
 	if err := h.Part.ReadAt(ctx, out[head:head+csize], off+int64(start)); err != nil {
-		return nil, zr.corrupt(zipPath, entryName, err)
+		return nil, zr.readFailed(zipPath, entryName, err)
 	}
 	return out, nil
 }
 
 // corrupt drops zipPath from the part cache and its entries from the entry
 // cache, and returns err as ErrZipTemporarilyUnavailable.
+// readFailed maps an error reading from a part to 503. Only a read that shows
+// the part changed (replaced, or truncated) invalidates it; a transient error
+// such as a timeout keeps its index, which can take seconds to reload.
+func (zr *ZipReader) readFailed(zipPath, entryName string, err error) error {
+	if errors.Is(err, ErrPartChanged) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return zr.corrupt(zipPath, entryName, err)
+	}
+	return fmt.Errorf("%w: %s: %w", ErrZipTemporarilyUnavailable, entryName, err)
+}
+
 func (zr *ZipReader) corrupt(zipPath, entryName string, err error) error {
 	zr.parts.Invalidate(zipPath)
 	zr.entryCache.Invalidate(zipPath)

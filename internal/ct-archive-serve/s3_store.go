@@ -168,16 +168,21 @@ func (s *S3Store) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
 }
 
 // observe records a request that started at start, and wraps its err,
-// mapping a missing object to ErrNotFound. A listing counts as one request,
+// mapping a missing object to ErrNotFound and an ETag mismatch to
+// ErrPartChanged. A listing counts as one request,
 // however many pages it took.
 func (s *S3Store) observe(op, key string, start time.Time, err error) error {
 	result := "ok"
 	if err != nil {
 		resp := minio.ToErrorResponse(err)
-		if resp.StatusCode == http.StatusNotFound || resp.Code == minio.NoSuchKey {
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.Code == minio.NoSuchKey:
 			result = "not_found"
 			err = fmt.Errorf("%w: s3 %s %s: %w", ErrNotFound, op, key, err)
-		} else {
+		case resp.StatusCode == http.StatusPreconditionFailed:
+			result = "changed"
+			err = fmt.Errorf("%w: s3 %s %s: %w", ErrPartChanged, op, key, err)
+		default:
 			result = "error"
 			err = fmt.Errorf("s3 %s %s: %w", op, key, err)
 		}
