@@ -125,18 +125,15 @@ func main() {
 	logger.Debug("Starting archive index refresh loop", "interval", cfg.ArchiveRefreshInterval)
 	archiveIndex.Start(ctx)
 
-	// Initialize zip integrity cache
-	logger.Debug("Initializing zip integrity cache", "fail_ttl", cfg.ZipIntegrityFailTTL)
-	zipIntegrityCache := ctarchiveserve.NewZipIntegrityCache(
-		cfg.ZipIntegrityFailTTL,
-		time.Now,
-		nil, // use default verify function
-		metrics,
-	)
-
-	// Initialize zip part cache (Phase 5 performance optimization)
-	logger.Debug("Initializing zip part cache", "max_open", cfg.ZipCacheMaxOpen, "max_concurrent_opens", cfg.ZipCacheMaxConcurrentOpens)
-	zipPartCache := ctarchiveserve.NewZipPartCache(cfg.ZipCacheMaxOpen, metrics, cfg.ZipCacheMaxConcurrentOpens)
+	// Initialize the part cache: opened zip parts and their central directory
+	// indexes. Loading an index is also the zip integrity check.
+	logger.Debug("Initializing zip part cache", "max_open", cfg.ZipCacheMaxOpen, "max_concurrent_opens", cfg.ZipCacheMaxConcurrentOpens, "fail_ttl", cfg.ZipIntegrityFailTTL)
+	partCache := ctarchiveserve.NewPartCache(ctarchiveserve.NewLocalPartStore(), ctarchiveserve.PartCacheOptions{
+		MaxOpen:            cfg.ZipCacheMaxOpen,
+		MaxConcurrentLoads: cfg.ZipCacheMaxConcurrentOpens,
+		FailTTL:            cfg.ZipIntegrityFailTTL,
+		Metrics:            metrics,
+	})
 
 	// Initialize entry content cache (decompressed tile data cache)
 	var entryCache *ctarchiveserve.EntryContentCache
@@ -149,8 +146,7 @@ func main() {
 
 	// Initialize zip reader
 	logger.Debug("Initializing zip reader")
-	zipReader := ctarchiveserve.NewZipReader(zipIntegrityCache)
-	zipReader.SetZipPartCache(zipPartCache)
+	zipReader := ctarchiveserve.NewZipReader(partCache)
 	if entryCache != nil {
 		zipReader.SetEntryContentCache(entryCache)
 	}

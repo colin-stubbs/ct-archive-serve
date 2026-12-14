@@ -138,8 +138,8 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ARCHIVE_FOLDER_PATTERN`: Pattern for archive folders (default: `ct_*`)
 - `CT_LOGLISTV3_JSON_REFRESH_INTERVAL`: Refresh interval for logs.v3.json (default: `10m`)
 - `CT_ARCHIVE_REFRESH_INTERVAL`: Archive index refresh interval (default: `5m`)
-- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
-- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: `64`). Limits I/O storms during cold starts.
+- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts, each with an index of its central directory (about 8 MB for a full part) (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
+- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent central directory loads (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)

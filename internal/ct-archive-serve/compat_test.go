@@ -51,7 +51,7 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	logListV3JSON := NewLogListV3JSONBuilder(cfg, zr, archiveIndex, logger)
 	

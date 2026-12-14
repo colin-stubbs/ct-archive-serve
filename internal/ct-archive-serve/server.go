@@ -188,7 +188,7 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "checkpoint")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "checkpoint")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -232,7 +232,7 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "log.v3.json")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "log.v3.json")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -283,7 +283,7 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -339,30 +339,24 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	entry, err := s.zipReader.OpenEntryGzip(zipPath, route.EntryPath)
+	if r.Method == http.MethodHead {
+		// HEAD: answered from the part index, without reading the entry.
+		size, gzip, err := s.zipReader.StatEntryGzip(r.Context(), zipPath, route.EntryPath)
+		if err != nil {
+			writeZipError(w, r, err)
+			return
+		}
+		setDataTileHeaders(w, size, gzip)
+		return
+	}
+
+	entry, err := s.zipReader.OpenEntryGzip(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = entry.Close() }()
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", immutableCacheControl)
-	if entry.Gzip {
-		w.Header().Set("Content-Encoding", "gzip")
-	}
-	w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
-	if r.Method == http.MethodHead {
-		return // HEAD: no body
-	}
+	setDataTileHeaders(w, entry.Size, entry.Gzip)
 
 	bufp, _ := copyBufPool.Get().(*[]byte) //nolint:errcheck // pool New always returns *[]byte
 	defer copyBufPool.Put(bufp)
@@ -370,6 +364,29 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 		if s.logger != nil {
 			s.logger.Error("Failed to write data tile response", "log", route.Log, "index", route.TileIndex, "error", err)
 		}
+	}
+}
+
+// setDataTileHeaders sets the response headers of a data tile.
+func setDataTileHeaders(w http.ResponseWriter, size int64, gzip bool) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", immutableCacheControl)
+	if gzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+}
+
+// writeZipError answers a ZipReader error: 404 for ErrNotFound, 503 for
+// ErrZipTemporarilyUnavailable, 500 otherwise.
+func writeZipError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, ErrZipTemporarilyUnavailable):
+		http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
 }
 
@@ -388,7 +405,7 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 
 	// Issuers are in 000.zip
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)

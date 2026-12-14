@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -254,7 +253,7 @@ func TestServer_HandleCheckpoint_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -290,7 +289,7 @@ func TestServer_HandleCheckpoint_404(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -330,7 +329,7 @@ func TestServer_HandleCheckpoint_HEAD(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -373,7 +372,7 @@ func TestServer_HandleLogV3JSON_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -417,7 +416,7 @@ func TestServer_HandleHashTile_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -464,7 +463,7 @@ func TestServer_HandleDataTile_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -528,7 +527,7 @@ func TestServer_HandleDataTile_Encoding(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewArchiveIndex() error = %v", err)
 			}
-			server := NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(true, true), nil)
+			server := NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(true), nil)
 
 			req := httptest.NewRequestWithContext(t.Context(), tt.httpMethod, "/test_log/tile/data/x000", nil)
 			if tt.acceptEncoding != "" {
@@ -598,7 +597,7 @@ func TestServer_HandleHashTile_Partial_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -641,7 +640,7 @@ func TestServer_HandleIssuer_200(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
@@ -677,7 +676,7 @@ func TestServer_HandleIssuer_404(t *testing.T) {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, metrics)
+	zic := newTestPartCache(metrics)
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
