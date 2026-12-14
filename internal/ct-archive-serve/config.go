@@ -17,6 +17,9 @@ type Config struct {
 	ArchivePath          string
 	ArchiveFolderPattern string
 	ArchiveFolderPrefix  string
+	// LogNamePrefix is prepended to a folder name (after ArchiveFolderPrefix
+	// is removed) to form the log name in URLs.
+	LogNamePrefix string
 
 	LogListV3JSONRefreshInterval time.Duration
 	ArchiveRefreshInterval     time.Duration
