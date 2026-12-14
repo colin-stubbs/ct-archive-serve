@@ -28,9 +28,11 @@ type PartCacheOptions struct {
 	// MaxConcurrentLoads bounds concurrent index loads (default 64), to
 	// prevent I/O storms on a cold start.
 	MaxConcurrentLoads int
-	// FailTTL is how long a part whose index failed to load answers
-	// ErrZipTemporarilyUnavailable before it is retried. This lets a part
-	// that is still being downloaded become available once it is complete.
+	// FailTTL is how long a part whose index failed the integrity checks
+	// answers ErrZipTemporarilyUnavailable before it is retried. This lets a
+	// part that is still being downloaded become available once it is
+	// complete. Errors reading from the store are not remembered: the next
+	// request retries them.
 	FailTTL time.Duration
 	// Now returns the current time (default time.Now).
 	Now     func() time.Time
@@ -211,7 +213,7 @@ func (c *PartCache) runLoad(ctx context.Context, shard *partCacheShard, key stri
 	shard.mu.Lock()
 	delete(shard.loading, key)
 	if err != nil {
-		if !errors.Is(err, ErrNotFound) {
+		if errors.Is(err, errBadZip) {
 			shard.failed[key] = c.opts.Now().Add(c.opts.FailTTL)
 		}
 		shard.mu.Unlock()
@@ -253,7 +255,7 @@ func (c *PartCache) open(ctx context.Context, key string) (Part, *PartIndex, err
 	index, err := loadPartIndex(ctx, part)
 	if err != nil {
 		_ = part.Close()
-		if c.opts.Metrics != nil {
+		if c.opts.Metrics != nil && errors.Is(err, errBadZip) {
 			c.opts.Metrics.IncZipIntegrityFailed()
 		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrZipTemporarilyUnavailable, err)

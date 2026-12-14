@@ -177,6 +177,42 @@ func TestPartCache_FailTTL(t *testing.T) {
 	}
 }
 
+// flakyStore fails Open with a transient error until ok is set.
+type flakyStore struct {
+	countingStore
+	ok atomic.Bool
+}
+
+func (s *flakyStore) Open(ctx context.Context, key string) (Part, error) {
+	if !s.ok.Load() {
+		s.opens.Add(1)
+		return nil, errors.New("connection reset by peer")
+	}
+	return s.countingStore.Open(ctx, key)
+}
+
+// TestPartCache_StoreErrorsAreNotRemembered checks that an error reading from
+// the store, unlike a failed integrity check, gives 503 for that request only.
+func TestPartCache_StoreErrorsAreNotRemembered(t *testing.T) {
+	t.Parallel()
+	paths := makeParts(t, t.TempDir(), 1)
+	store := &flakyStore{countingStore: countingStore{inner: NewLocalPartStore()}}
+	c := NewPartCache(store, PartCacheOptions{FailTTL: time.Hour})
+
+	if _, err := c.Acquire(t.Context(), paths[0]); !errors.Is(err, ErrZipTemporarilyUnavailable) {
+		t.Fatalf("Acquire() error = %v, want ErrZipTemporarilyUnavailable", err)
+	}
+	store.ok.Store(true)
+	h, err := c.Acquire(t.Context(), paths[0])
+	if err != nil {
+		t.Fatalf("Acquire() after the store recovered error = %v, want nil", err)
+	}
+	h.Release()
+	if got := store.opens.Load(); got != 2 {
+		t.Errorf("opens = %d, want 2", got)
+	}
+}
+
 // TestPartCache_EvictionWaitsForRelease checks that a part evicted or
 // invalidated while a request holds it is closed only after Release.
 func TestPartCache_EvictionWaitsForRelease(t *testing.T) {
