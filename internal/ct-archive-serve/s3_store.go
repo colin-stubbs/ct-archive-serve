@@ -35,11 +35,14 @@ type S3Options struct {
 	MaxConns int
 	// Timeout bounds each request, including reading its response body.
 	Timeout time.Duration
+	// Metrics, if not nil, receives a count and duration per request, and
+	// the bytes read.
+	Metrics *Metrics
 }
 
 // NewS3StoreFromConfig builds an S3Store from cfg. Without credentials,
 // requests are anonymous.
-func NewS3StoreFromConfig(cfg S3Config) (*S3Store, error) {
+func NewS3StoreFromConfig(cfg S3Config, metrics *Metrics) (*S3Store, error) {
 	opts := S3Options{
 		Endpoint:  cfg.Endpoint,
 		Bucket:    cfg.Bucket,
@@ -50,6 +53,7 @@ func NewS3StoreFromConfig(cfg S3Config) (*S3Store, error) {
 		Timeout:   cfg.Timeout,
 		AccessKey: cfg.AccessKey,
 		SecretKey: string(cfg.SecretKey),
+		Metrics:   metrics,
 	}
 	return NewS3Store(opts)
 }
@@ -122,9 +126,11 @@ func (s *S3Store) String() string {
 func (s *S3Store) Open(ctx context.Context, key string) (Part, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	start := time.Now()
 	info, err := s.core.StatObject(ctx, s.opts.Bucket, key, minio.StatObjectOptions{})
+	err = s.observe("stat", key, start, err)
 	if err != nil {
-		return nil, s3Error("stat", key, err)
+		return nil, err
 	}
 	return &s3Part{s: s, key: key, size: info.Size, etag: info.ETag}, nil
 }
@@ -136,9 +142,10 @@ func (s *S3Store) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
 		base = s.opts.Prefix + "/"
 	}
 	parts := map[string][]int{}
+	start := time.Now()
 	for obj := range s.core.Client.ListObjects(ctx, s.opts.Bucket, minio.ListObjectsOptions{Prefix: base, Recursive: true}) {
 		if obj.Err != nil {
-			return nil, s3Error("list", base, obj.Err)
+			return nil, s.observe("list", base, start, obj.Err)
 		}
 		folder, name, ok := strings.Cut(strings.TrimPrefix(obj.Key, base), "/")
 		if !ok || folder == "" || strings.Contains(name, "/") {
@@ -149,6 +156,8 @@ func (s *S3Store) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
 		}
 	}
 
+	s.opts.Metrics.ObserveS3Request("list", "ok", time.Since(start))
+
 	out := make([]ArchiveFolder, 0, len(parts))
 	for folder, ns := range parts {
 		sort.Ints(ns)
@@ -158,13 +167,23 @@ func (s *S3Store) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
 	return out, nil
 }
 
-// s3Error wraps err, mapping a missing object to ErrNotFound.
-func s3Error(op, key string, err error) error {
-	resp := minio.ToErrorResponse(err)
-	if resp.StatusCode == http.StatusNotFound || resp.Code == minio.NoSuchKey {
-		return fmt.Errorf("%w: s3 %s %s: %w", ErrNotFound, op, key, err)
+// observe records a request that started at start, and wraps its err,
+// mapping a missing object to ErrNotFound. A listing counts as one request,
+// however many pages it took.
+func (s *S3Store) observe(op, key string, start time.Time, err error) error {
+	result := "ok"
+	if err != nil {
+		resp := minio.ToErrorResponse(err)
+		if resp.StatusCode == http.StatusNotFound || resp.Code == minio.NoSuchKey {
+			result = "not_found"
+			err = fmt.Errorf("%w: s3 %s %s: %w", ErrNotFound, op, key, err)
+		} else {
+			result = "error"
+			err = fmt.Errorf("s3 %s %s: %w", op, key, err)
+		}
 	}
-	return fmt.Errorf("s3 %s %s: %w", op, key, err)
+	s.opts.Metrics.ObserveS3Request(op, result, time.Since(start))
+	return err
 }
 
 // s3Part is one object, read with ranged GETs that must match its ETag.
@@ -207,25 +226,34 @@ func (p *s3Part) OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, er
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.s.timeout)
+	start := time.Now()
 	body, _, _, err := p.s.core.GetObject(ctx, p.s.opts.Bucket, p.key, opts)
-	if err != nil {
+	if err = p.s.observe("get", p.key, start, err); err != nil {
 		cancel()
-		return nil, s3Error("get", p.key, err)
+		return nil, err
 	}
-	return &cancelOnClose{ReadCloser: body, cancel: cancel}, nil
+	return &s3Body{ReadCloser: body, cancel: cancel, metrics: p.s.opts.Metrics}, nil
 }
 
 func (p *s3Part) Size() int64     { return p.size }
 func (p *s3Part) Version() string { return p.etag }
 func (p *s3Part) Close() error    { return nil }
 
-// cancelOnClose ends a request's context when its body is closed.
-type cancelOnClose struct {
+// s3Body is a response body that counts the bytes read, and ends the
+// request's context when it is closed.
+type s3Body struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	metrics *Metrics
 }
 
-func (c *cancelOnClose) Close() error {
+func (c *s3Body) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.metrics.AddS3BytesRead(n)
+	return n, err //nolint:wrapcheck // io.EOF must reach the caller unwrapped
+}
+
+func (c *s3Body) Close() error {
 	err := c.ReadCloser.Close()
 	c.cancel()
 	if err != nil {

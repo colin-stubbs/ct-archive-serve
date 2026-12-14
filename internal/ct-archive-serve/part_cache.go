@@ -229,6 +229,7 @@ func (c *PartCache) runLoad(ctx context.Context, shard *partCacheShard, key stri
 	cp.elem = shard.lru.PushFront(cp)
 	shard.entries[key] = cp
 	shard.mu.Unlock()
+	c.opts.Metrics.AddPartIndexBytes(index.memoryBytes())
 
 	ld.cp = cp
 	c.updateOpenMetric()
@@ -240,6 +241,7 @@ func (c *PartCache) open(ctx context.Context, key string) (Part, *PartIndex, err
 		return nil, nil, fmt.Errorf("%w: %w", ErrZipTemporarilyUnavailable, err)
 	}
 	defer c.loadSem.Release(1)
+	start := time.Now()
 
 	part, err := c.store.Open(ctx, key)
 	if err != nil {
@@ -258,6 +260,7 @@ func (c *PartCache) open(ctx context.Context, key string) (Part, *PartIndex, err
 	}
 	if c.opts.Metrics != nil {
 		c.opts.Metrics.IncZipIntegrityPassed()
+		c.opts.Metrics.ObservePartIndexLoad(time.Since(start))
 	}
 	return part, index, nil
 }
@@ -281,6 +284,7 @@ func (c *PartCache) evictLocked(shard *partCacheShard, cp *cachedPart) {
 	shard.lru.Remove(cp.elem)
 	delete(shard.entries, cp.key)
 	cp.evicted = true
+	c.opts.Metrics.AddPartIndexBytes(-cp.index.memoryBytes())
 	if cp.refs == 0 {
 		_ = cp.part.Close()
 	}

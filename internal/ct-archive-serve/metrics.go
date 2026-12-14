@@ -37,6 +37,13 @@ type Metrics struct {
 	entryCacheEvictions prometheus.Counter
 	entryCacheBytes     prometheus.Gauge
 	entryCacheItems     prometheus.Gauge
+
+	partIndexLoadDuration prometheus.Histogram
+	partIndexBytes        prometheus.Gauge
+
+	s3Requests        *prometheus.CounterVec
+	s3RequestDuration *prometheus.HistogramVec
+	s3BytesRead       prometheus.Counter
 }
 
 // NewMetrics constructs and registers the service's metrics. If reg is also
@@ -137,6 +144,35 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name:      "entry_cache_items",
 			Help:      "Current number of items in the entry content cache.",
 		}),
+
+		partIndexLoadDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: "ct_archive_serve",
+			Name:      "part_index_load_duration_seconds",
+			Help:      "Time to open a zip part and load its central directory index.",
+			Buckets:   prometheus.ExponentialBuckets(0.001, 4, 9), // 1ms to about 65s
+		}),
+		partIndexBytes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Namespace: "ct_archive_serve",
+			Name:      "part_index_bytes",
+			Help:      "Approximate memory held by the indexes of the loaded zip parts.",
+		}),
+
+		s3Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "ct_archive_serve",
+			Name:      "s3_requests_total",
+			Help:      "S3 requests by operation (stat, get, list) and result (ok, not_found, error).",
+		}, []string{"op", "result"}),
+		s3RequestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "ct_archive_serve",
+			Name:      "s3_request_duration_seconds",
+			Help:      "S3 request duration by operation, until the response headers for get.",
+			Buckets:   prometheus.DefBuckets,
+		}, []string{"op"}),
+		s3BytesRead: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: "ct_archive_serve",
+			Name:      "s3_bytes_read_total",
+			Help:      "Bytes read from S3 object bodies.",
+		}),
 	}
 
 	reg.MustRegister(
@@ -155,7 +191,18 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.entryCacheEvictions,
 		m.entryCacheBytes,
 		m.entryCacheItems,
+		m.partIndexLoadDuration,
+		m.partIndexBytes,
+		m.s3Requests,
+		m.s3RequestDuration,
+		m.s3BytesRead,
 	)
+	// Pre-create the S3 series, so they read 0 rather than being absent.
+	for _, op := range []string{"stat", "get", "list"} {
+		for _, result := range []string{"ok", "not_found", "error"} {
+			m.s3Requests.WithLabelValues(op, result)
+		}
+	}
 
 	return m
 }
@@ -255,4 +302,39 @@ func (m *Metrics) SetEntryCacheItems(n int) {
 		return
 	}
 	m.entryCacheItems.Set(float64(n))
+}
+// Part index and S3 metrics.
+
+// ObservePartIndexLoad records the time to open a part and load its index.
+func (m *Metrics) ObservePartIndexLoad(d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.partIndexLoadDuration.Observe(d.Seconds())
+}
+
+// AddPartIndexBytes adjusts the memory held by loaded part indexes.
+func (m *Metrics) AddPartIndexBytes(delta int64) {
+	if m == nil {
+		return
+	}
+	m.partIndexBytes.Add(float64(delta))
+}
+
+// ObserveS3Request records one S3 request. op is stat, get or list; result
+// is ok, not_found or error.
+func (m *Metrics) ObserveS3Request(op, result string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.s3Requests.WithLabelValues(op, result).Inc()
+	m.s3RequestDuration.WithLabelValues(op).Observe(d.Seconds())
+}
+
+// AddS3BytesRead counts bytes read from S3 object bodies.
+func (m *Metrics) AddS3BytesRead(n int) {
+	if m == nil {
+		return
+	}
+	m.s3BytesRead.Add(float64(n))
 }

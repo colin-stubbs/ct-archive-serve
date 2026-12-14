@@ -133,7 +133,7 @@ func main() {
 	)
 	switch cfg.ArchiveBackend {
 	case "s3":
-		s3, s3Err := ctarchiveserve.NewS3StoreFromConfig(cfg.S3)
+		s3, s3Err := ctarchiveserve.NewS3StoreFromConfig(cfg.S3, metrics)
 		if s3Err != nil {
 			logger.Error("Failed to initialize S3 archive backend", "error", s3Err)
 			os.Exit(1)

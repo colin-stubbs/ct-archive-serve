@@ -19,6 +19,7 @@ import (
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 	"github.com/minio/minio-go/v7"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // TestS3Store_Live reads real parts from a bucket. It runs only when
@@ -79,6 +80,7 @@ type backendFixture struct {
 	local, s3 *Server
 	s3mem     *s3mem.Backend
 	s3store   *S3Store
+	s3URL     string
 }
 
 // newBackendFixture writes the same two-log archive to a temp dir (folders
@@ -185,6 +187,7 @@ func newBackendFixture(t *testing.T) *backendFixture {
 		s3:      newServer(s3Cfg, s3store, s3store),
 		s3mem:   backend,
 		s3store: s3store,
+		s3URL:   ts.URL,
 	}
 }
 
@@ -300,5 +303,77 @@ func TestS3Store_ObjectReplaced(t *testing.T) {
 	fx.s3.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/ipng_beta/log.v3.json", nil))
 	if rec.Code != 404 {
 		t.Fatalf("after reload: status %d, want 404 (the new part has no log.v3.json)", rec.Code)
+	}
+}
+
+// TestS3Store_Metrics checks the S3 request, bytes-read and part index metrics.
+func TestS3Store_Metrics(t *testing.T) {
+	t.Parallel()
+	fx := newBackendFixture(t)
+	metrics := NewMetrics(prometheus.NewRegistry())
+	store, err := NewS3Store(S3Options{Endpoint: fx.s3URL, Bucket: "archive", Prefix: "ct", PathStyle: true,
+		AccessKey: "test", SecretKey: "test", Metrics: metrics})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := NewPartCache(store, PartCacheOptions{FailTTL: time.Minute, Metrics: metrics})
+	zr := NewZipReader(cache)
+
+	if _, listErr := store.ListFolders(t.Context()); listErr != nil {
+		t.Fatal(listErr)
+	}
+	e, err := zr.OpenEntryGzip(t.Context(), "ct/alpha/001.zip", "tile/data/x256/000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.Close()
+	if _, missErr := cache.Acquire(t.Context(), "ct/alpha/002.zip"); !errors.Is(missErr, ErrNotFound) {
+		t.Fatalf("Acquire(missing) error = %v, want ErrNotFound", missErr)
+	}
+
+	count := func(op, result string) float64 {
+		return testutil.ToFloat64(metrics.s3Requests.WithLabelValues(op, result))
+	}
+	for _, c := range []struct {
+		op, result string
+		want       float64
+	}{
+		{"list", "ok", 1},
+		{"stat", "ok", 1},
+		{"stat", "not_found", 1},
+		{"get", "error", 0},
+	} {
+		if got := count(c.op, c.result); got != c.want {
+			t.Errorf("s3_requests_total{op=%q,result=%q} = %v, want %v", c.op, c.result, got, c.want)
+		}
+	}
+	// The index takes one or two GETs and the tile one more.
+	if gets := count("get", "ok"); gets < 2 || gets > 3 {
+		t.Errorf("s3_requests_total{op=get,result=ok} = %v, want 2 or 3", gets)
+	}
+	// Bytes read cover at least the tile's stored bytes (the response less
+	// the 18 bytes of gzip framing).
+	if got := testutil.ToFloat64(metrics.s3BytesRead); got < float64(n-gzipFramingSize) {
+		t.Errorf("s3_bytes_read_total = %v, want >= %d", got, n-gzipFramingSize)
+	}
+	if got := testutil.CollectAndCount(metrics.partIndexLoadDuration); got != 1 {
+		t.Errorf("part_index_load_duration_seconds series = %d, want 1", got)
+	}
+	h, err := cache.Acquire(t.Context(), "ct/alpha/001.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := h.Index.memoryBytes()
+	h.Release()
+	if got := testutil.ToFloat64(metrics.partIndexBytes); got != float64(want) {
+		t.Errorf("part_index_bytes = %v, want %d", got, want)
+	}
+	cache.Invalidate("ct/alpha/001.zip")
+	if got := testutil.ToFloat64(metrics.partIndexBytes); got != 0 {
+		t.Errorf("part_index_bytes after Invalidate = %v, want 0", got)
 	}
 }
