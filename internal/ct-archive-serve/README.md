@@ -14,6 +14,7 @@ See the top-level `README.md` for a complete list of environment variables. Key 
 - `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent index loads (default: 64)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache (default: 256MiB, set to 0 to disable). Data tiles are cached gzip-encoded, other entries decompressed.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: 5m)
+- `CT_ARCHIVE_BACKEND`: `local` (default) or `s3`; the `s3` backend is configured with `CT_ARCHIVE_S3_*` (see the top-level `README.md`)
 - `CT_HTTP_*`: HTTP server timeout and limit configuration
 
 ## Routing Summary
@@ -32,7 +33,7 @@ All routes support `GET` and `HEAD` methods. Other methods return `405 Method No
 
 ## Zip Integrity Behavior
 
-When a zip part exists but its central directory cannot be loaded (e.g., still downloading via torrent), the server returns HTTP `503` (Service Temporarily Unavailable). Failed loads are remembered for `CT_ZIP_INTEGRITY_FAIL_TTL` (default: 5 minutes) and retried after that, so a part becomes available once it is complete. If an entry's local header no longer matches the index (the part was replaced), the request gets `503` and the part's index is reloaded on the next request.
+When a zip part exists but its central directory cannot be loaded (e.g., still downloading via torrent), the server returns HTTP `503` (Service Temporarily Unavailable). Parts that fail these checks are remembered for `CT_ZIP_INTEGRITY_FAIL_TTL` (default: 5 minutes) and retried after that, so a part becomes available once it is complete. If an entry's local header no longer matches the index, or an S3 object's ETag changed (the part was replaced), the request gets `503` and the part's index is reloaded on the next request. Errors reading from the store (I/O errors, S3 timeouts) answer `503` for that request only, and keep the part's index.
 
 ## Logging Policy
 

@@ -24,6 +24,13 @@
 - Q: What are the container runtime defaults? → A: The container MUST run as `nobody/nogroup` and listen on TCP/8080 by default. Operators MAY publish host TCP/80 to container TCP/8080 (e.g. `-p 80:8080`).
 - Q: What data integrity verification is required when serving from torrent-downloaded zip parts? → A: `ct-archive-serve` only verifies `.zip` integrity (not Merkle/inclusion proofs). If a required zip part fails basic zip integrity checks (often because it is still downloading), the request MUST return HTTP `503` (temporarily unavailable). The server MUST cache zip integrity results in-memory: a permanent “passed” set (until read failures evict entries) and a “failed” set with TTL (default 5 minutes) before re-testing.
 
+### Session 2026-12-14
+
+- Q: Can the zip parts live somewhere other than a local directory? → A: Yes. `CT_ARCHIVE_BACKEND=s3` reads them from an S3 bucket as objects `<prefix>/<folder>/NNN.zip`, with the same folder and part layout as `CT_ARCHIVE_PATH` (`FR-014`). The local directory stays the default.
+- Q: How are S3 credentials supplied? → A: From the environment, `CT_ARCHIVE_S3_ACCESS_KEY_ID` and `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`, so a container needs only the binary and an env file. The secret is redacted wherever the configuration is printed or logged. Without credentials requests are anonymous, which many stores allow for reads but not for listing.
+- Q: How are bucket folders without a common prefix mapped to log names? → A: `CT_ARCHIVE_FOLDER_PATTERN=*` matches every folder, and `CT_ARCHIVE_S3_LOG_PREFIX` is prepended to the folder name to form `<log>` (`FR-003c`), so a bucket folder `gouda2025h2/` can be served as `/ipng_gouda2025h2/`.
+- Q: What happens when an S3 object is replaced while its index is loaded? → A: Every read is pinned to the ETag seen when the part was opened. A mismatch answers `503` and the part's index is reloaded on the next request (`FR-013`).
+
 ## User Scenarios & Testing *(mandatory)*
 
 <!--
@@ -103,10 +110,11 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - For `HEAD`, the server MUST behave as for `GET` but MUST NOT include a response body.
   - For any other HTTP method targeting a supported route, the server MUST respond `405` and include `Allow: GET, HEAD`.
   - For unknown/unsupported routes, the server MUST respond `404` regardless of method.
-- **FR-003**: `ct-archive-serve` MUST support serving multiple archived CT logs from subfolders under `CT_ARCHIVE_PATH` (default: `/var/log/ct/archive`) filtered by `CT_ARCHIVE_FOLDER_PATTERN` (default: `ct_*`).
+- **FR-003**: `ct-archive-serve` MUST support serving multiple archived CT logs from folders filtered by `CT_ARCHIVE_FOLDER_PATTERN` (default: `ct_*`). The folders are subdirectories of `CT_ARCHIVE_PATH` (default: `/var/log/ct/archive`) for the default `local` backend, or key prefixes in a bucket for the `s3` backend (`FR-014`).
   - Within each discovered archive folder, `ct-archive-serve` MUST consider zip parts named `NNN.zip` where `NNN` is a 3-digit decimal number (e.g., `000.zip`, `001.zip`, …). `000.zip` is required for `/logs.v3.json` generation per `FR-006`.
 - **FR-003a**: `ct-archive-serve` MUST derive the request `<log>` path segment from the discovered archive folder name by stripping a configured prefix. `CT_ARCHIVE_FOLDER_PATTERN` MUST be of the form `<prefix>*` (literal prefix followed by a single trailing `*`), and `ct-archive-serve` MUST strip exactly `<prefix>` from the folder name to produce `<log>`. The derived `<log>` value MUST be at most 256 characters; if the folder name after stripping the prefix exceeds 256 characters, the server MUST use the first 256 characters (truncation) for routing, metrics, and response URLs. If `CT_ARCHIVE_FOLDER_PATTERN` is not of the supported `<prefix>*` form, `ct-archive-serve` MUST fail startup with an invalid configuration error.
 - **FR-003b**: `<log>` collision handling: If two or more discovered archive folders map to the same `<log>` after applying the `CT_ARCHIVE_FOLDER_PATTERN` prefix strip (`FR-003a`), `ct-archive-serve` MUST fail startup with an invalid configuration error. The error message SHOULD include the colliding folder names to aid remediation.
+- **FR-003c**: For the `s3` backend, `CT_ARCHIVE_S3_LOG_PREFIX` (default: empty) MUST be prepended to the folder name after the `FR-003a` prefix strip to form `<log>`. The `FR-003a` length limit and the `FR-003b` collision check apply to the result. The local backend does not read this variable.
 - **FR-004**: `ct-archive-serve` MUST use environment variables to configure all aspects of operation, with documented defaults. Environment variables configure runtime behavior; CLI flags are limited to help output and logging verbosity/debug only.
 - **FR-005**: `ct-archive-serve` MUST support `-h|--help|-d|--debug|-v|--verbose` CLI arguments to modify operation (help and logging).
 - **FR-006**: `ct-archive-serve` MUST generate and periodically refresh `GET /logs.v3.json` by extracting `log.v3.json` from `000.zip` in each discovered archive folder. The generated list MUST use `tiled_logs` entries compatible with common CT log list v3 consumers.
@@ -229,7 +237,7 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - **Test requirement**: Compatibility SHOULD be validated via integration tests using an independent Static-CT client library (per `NFR-012`), or via smoke tests that verify the server's responses match the expected Static-CT API contract (see `T036`).
 - **FR-011**: `ct-archive-serve` MUST provide environment variables to tune high-load performance (bounded resource usage), including:
   - `CT_ZIP_CACHE_MAX_OPEN` (default: `256`) — maximum number of simultaneously-open zip parts across all logs. Operators with very large working sets (requests spread across many zip files) may increase this value to improve cache hit rates, at the cost of higher memory usage and file descriptor consumption.
-  - `CT_ARCHIVE_REFRESH_INTERVAL` (default: `5m`) — how frequently to refresh the on-disk archive folder/zip-part index (must not run on the request hot path). Optimized for large archive sets (100+ logs, 10TB+ data) to reduce unnecessary disk I/O; operators with frequently-changing archive sets may reduce this interval
+  - `CT_ARCHIVE_REFRESH_INTERVAL` (default: `5m`) — how frequently to refresh the archive folder/zip-part index (a directory walk, or a bucket listing for the `s3` backend) (must not run on the request hot path). Optimized for large archive sets (100+ logs, 10TB+ data) to reduce unnecessary disk I/O; operators with frequently-changing archive sets may reduce this interval
 - **FR-013**: Zip integrity verification and temporary unavailability handling:
   - `ct-archive-serve` MUST treat archive zip parts as potentially incomplete (e.g., during torrent downloads) and MUST perform **basic zip integrity checks** before using a zip part to serve content.
   - Basic zip integrity checks MUST be limited to establishing that the zip file is structurally valid for serving, and are performed when the part's central directory is loaded (see `NFR-004`):
@@ -237,12 +245,29 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
     - Every central directory record MUST parse, the part MUST have at least one entry, and every local header offset MUST lie before the central directory.
     - A local file header is checked (signature and name) when its entry is read. A mismatch means the part changed since it was indexed: the server MUST answer `503` and reload the part's index on the next request.
     - These checks MUST NOT require reading or buffering entire entry payloads; the server MUST only read zip metadata/headers needed to establish structural validity.
+  - Errors reading a part from its store (an I/O error, a timeout, an S3 `5xx`) are not integrity failures: the request MUST return `503`, and neither the failed set nor the part's loaded index may change because of them. Only a read showing the part changed since it was indexed (an S3 ETag mismatch, `412`, or a read past the end of a truncated file) MUST drop the part's index, so the next request reloads it.
   - The server MUST NOT attempt Merkle/inclusion verification as part of serving.
   - If a request requires a zip part and that zip part fails basic zip integrity checks, the server MUST return HTTP `503` to indicate the requested content is temporarily unavailable.
   - To avoid repeated integrity work, the server MUST maintain in-memory integrity caches:
     - A **passed** set of zip parts that have passed integrity checks. Entries MUST be kept for the lifetime of the process and MUST only be removed if subsequent open/read attempts for that zip part fail (which MUST be handled gracefully).
     - A **failed** set of zip parts that have failed integrity checks, with an expiry. Entries MUST expire after `CT_ZIP_INTEGRITY_FAIL_TTL` (default: `5m`) to allow re-testing once a download completes.
   - `CT_ZIP_INTEGRITY_FAIL_TTL` MUST be configurable via environment variable. Invalid values MUST fail startup with an invalid configuration error.
+- **FR-014**: `ct-archive-serve` MUST support reading zip parts from an S3-compatible object store, selected with `CT_ARCHIVE_BACKEND=s3` (default: `local`; any other value MUST fail startup with an invalid configuration error):
+  - **Layout**: parts are objects `<prefix>/<folder>/NNN.zip` in one bucket. Folders and parts are discovered by listing the prefix (ListObjectsV2) at each archive refresh; objects whose names are not `NNN.zip` directly under a folder are ignored.
+  - **Configuration**:
+    - `CT_ARCHIVE_S3_ENDPOINT` (required): endpoint URL `http(s)://host[:port]`; the scheme selects TLS.
+    - `CT_ARCHIVE_S3_BUCKET` (required).
+    - `CT_ARCHIVE_S3_PREFIX` (default: empty, the bucket root).
+    - `CT_ARCHIVE_S3_REGION` (default: empty).
+    - `CT_ARCHIVE_S3_ACCESS_KEY_ID`, `CT_ARCHIVE_S3_SECRET_ACCESS_KEY` (default: empty, anonymous): the credentials. They MUST be set together, and the secret MUST NOT appear in logs or printed configuration.
+    - `CT_ARCHIVE_S3_PATH_STYLE` (default: `true`): path-style addressing.
+    - `CT_ARCHIVE_S3_MAX_CONNS` (default: `256`): keep-alive connection pool size.
+    - `CT_ARCHIVE_S3_TIMEOUT` (default: `10s`): per-request timeout, including reading the response body.
+    - `CT_ARCHIVE_S3_LOG_PREFIX` (`FR-003c`).
+    - A missing endpoint or bucket, or an invalid value, MUST fail startup with an invalid configuration error.
+  - **Reads**: opening a part MUST read its size and ETag (HEAD). The index is loaded per `NFR-004` with ranged GETs; every later read of the part MUST be a single ranged GET conditional on that ETag (`If-Match`). A data tile MUST be served from one ranged GET of its local header and data, or, when the index is already loaded and there is no entry cache, streamed from one ranged GET of its data.
+  - **Errors**: a missing object (`404`, `NoSuchKey`) MUST be treated as a missing part (`404` to the client). An ETag mismatch MUST be handled per `FR-013` (`503`, then reload). Other errors MUST answer `503` per `FR-013`.
+  - Responses MUST be identical to the `local` backend for the same archive (`SC-007`).
 - **FR-012**: `ct-archive-serve` MUST configure the underlying `net/http` server with safe timeouts and header limits to prevent resource exhaustion under slow/abusive clients. These MUST be configurable via environment variables with documented defaults, including:
   - `CT_HTTP_READ_HEADER_TIMEOUT` (default: `5s`)
   - `CT_HTTP_IDLE_TIMEOUT` (default: `60s`)
@@ -260,7 +285,7 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - avoid per-request directory scanning or archive discovery (use an in-memory index)
   - avoid repeated central-directory parsing for hot zip parts (use cached zip entry indices)
   - avoid global lock contention on request hot paths
-- **NFR-002**: The server MUST limit responses to files within the archive set and MUST NOT expose the filesystem beyond the archive directory.
+- **NFR-002**: The server MUST limit responses to files within the archive set and MUST NOT expose the filesystem beyond the archive directory, or, for the `s3` backend, objects outside the configured bucket prefix.
 - **NFR-003**: The server MUST open and read `.zip` parts in a seekable (random-access) manner so that serving a single zip entry does not require loading or decompressing the entire `.zip` file into memory; the server MAY read zip metadata (central directory) and MUST only read the requested entry data. Data tiles stored with Deflate are sent gzip-encoded without being decompressed (see `NFR-004a`); other entries are decompressed individually.
 - **NFR-004**: The server MUST locate entries through the part's central directory, read with random access (the end of the part, then the central directory), and MUST then read only the requested entry: its local header and data, in one read when the local extra field is short. The central directory is parsed into a compact in-memory index (offset, sizes, CRC-32 and method per entry). Go's `archive/zip` does not expose local header offsets, which a part store that is not a local file needs to read an entry with a single ranged request; the index MUST be tested against `archive/zip` for the same archives.
 - **NFR-004a**: For data tiles (`/<log>/tile/data/...`) whose zip entry uses the Deflate method, the server MUST send the stored DEFLATE stream unchanged, framed as a gzip member (RFC 1952: a fixed 10-byte header, the entry's data bytes as stored, and an 8-byte trailer with the CRC-32 and uncompressed size from the central directory), with `Content-Encoding: gzip` and `Content-Length` set. It MUST NOT inflate or recompress the entry. This is unconditional (no `Accept-Encoding` negotiation): static-ct-api requires clients to support `Content-Encoding: gzip` on data tiles. Data tiles stored without compression, hash tiles, checkpoints, `log.v3.json` and issuers are sent as their decompressed bytes with no `Content-Encoding`.
@@ -302,11 +327,18 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
       - `ct_archive_serve_zip_cache_open` (gauge): Current number of open zip parts held by the zip cache. MUST be updated whenever a zip part is opened or closed/evicted from the cache (per `NFR-006`).
       - `ct_archive_serve_zip_cache_evictions_total` (counter): Total number of zip cache evictions. MUST be incremented whenever a zip part is evicted from the cache due to the `CT_ZIP_CACHE_MAX_OPEN` limit (per `FR-011`, `NFR-006`).
       - `ct_archive_serve_zip_integrity_passed_total` (counter): Total number of zip parts that passed structural integrity checks (per `FR-013`). MUST be incremented when a zip part successfully passes integrity verification.
-      - `ct_archive_serve_zip_integrity_failed_total` (counter): Total number of zip parts that failed structural integrity checks (per `FR-013`). MUST be incremented when a zip part fails integrity verification.
+      - `ct_archive_serve_zip_integrity_failed_total` (counter): Total number of zip parts that failed structural integrity checks (per `FR-013`). MUST be incremented when a zip part fails integrity verification. Store read errors MUST NOT count.
+      - `ct_archive_serve_part_index_load_duration_seconds` (histogram): Time to open a zip part and load its central directory index (`NFR-004`), observed for each successful load.
+      - `ct_archive_serve_part_index_bytes` (gauge): Approximate memory held by the indexes of the loaded zip parts. MUST be updated when a part is loaded or evicted.
+      - `ct_archive_serve_s3_requests_total` (counter, labeled by `op` = `stat`|`get`|`list` and `result` = `ok`|`not_found`|`changed`|`error`): S3 requests (`FR-014`). A listing counts as one request however many pages it takes.
+      - `ct_archive_serve_s3_request_duration_seconds` (histogram, labeled by `op`): S3 request duration; for `get`, until the response headers. MUST use Prometheus default buckets.
+      - `ct_archive_serve_s3_bytes_read_total` (counter): Bytes read from S3 object bodies.
+      - The S3 metrics are exposed for both backends, and stay at zero for `local`.
   - **Metric types**: Metrics MUST use appropriate Prometheus metric types:
     - **Counters** for cumulative totals (request counts, evictions, integrity check results)
     - **Histograms** for request durations (with Prometheus default buckets)
     - **Gauges** for current state values (discovered counts, cache size)
+  - `GET /metrics` MUST serve the registry the metrics above are registered with.
   - **Standard metrics**: `ct-archive-serve` MAY also expose standard Go runtime metrics (via `prometheus/client_golang` default collectors) and process metrics, but these are not part of the application-specific metric specification.
   - **Implementation note**: The expanded per-log metrics (successful/failed/errors counters for valid and nonexistent logs, as specified in lines 287-298) MUST be implemented to match this specification. The implementation SHOULD be verified against these requirements to ensure all specified metrics are exposed and updated at response time as required.
 - **NFR-010**: Logs MUST be structured (JSON) and suitable for production operations behind a reverse proxy:
@@ -372,3 +404,5 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - archive discovery / directory walking does not occur on the request hot path (only in startup and the periodic refresh loop)
   - repeated zip central-directory parsing is amortized by caching for hot zip parts (cache hit behavior is observable in metrics/logs or benchmark instrumentation)
   - no single global lock dominates request-path CPU time under concurrency (verified via Go profiles such as mutex/CPU profiles)
+- **SC-007**: For the same archive served by the `local` backend and by the `s3` backend (`FR-014`), every route returns the same status, headers and body. Validated in CI against an in-process S3 fake, and before deployment by comparing a sample of tiles from every log against the existing instance.
+

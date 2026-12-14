@@ -3,6 +3,10 @@
 - Parse each part's central directory into a compact PartIndex (about 60 B per entry, versus several hundred for archive/zip), read entries with ReadAt, and cache open parts in a sharded, reference-counted PartCache
 - Discover log folders and parts through a PartLister
 - Added the S3 backend (CT_ARCHIVE_BACKEND=s3, CT_ARCHIVE_S3_*) using minio-go: one ranged GET per tile, pinned to the object's ETag
+- Fixed /metrics, which served the default Prometheus registry and so exposed none of the ct_archive_serve_* metrics; it now serves the app registry with the Go and process collectors
+- Added metrics: s3_requests_total{op,result}, s3_request_duration_seconds{op}, s3_bytes_read_total, part_index_load_duration_seconds, part_index_bytes
+- Only zip integrity failures are remembered for CT_ZIP_INTEGRITY_FAIL_TTL; store read errors (I/O, S3 timeouts) answer 503 for that request only, and keep the part's index. A part is reloaded only when a read shows it changed (S3 ETag mismatch, or a truncated file)
+- Spec: FR-003 and the new FR-003c and FR-014 (S3 backend), FR-013 (store errors), NFR-002, NFR-009 (new metrics) and the new SC-007 (local and S3 serve identically); quickstart and the HTTP contract updated
 - Tests: an archive/zip oracle and fuzzing for the index parser, PartCache concurrency, and local and S3 (gofakes3) backends serving every route identically
 
 * 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
