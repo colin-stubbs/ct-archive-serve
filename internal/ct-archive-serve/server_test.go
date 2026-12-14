@@ -47,6 +47,26 @@ func TestHTTPMethodPolicy_SupportedRoutes_GETAndHEAD(t *testing.T) {
 	}
 }
 
+// TestMetricsEndpoint_ServesAppRegistry checks that /metrics serves the
+// registry the app's metrics are registered with, not the default one.
+func TestMetricsEndpoint_ServesAppRegistry(t *testing.T) {
+	t.Parallel()
+	metrics := NewMetrics(prometheus.NewRegistry())
+	metrics.SetArchiveDiscovered(9, 23)
+	server := NewServer(Config{}, NewLogger(LoggerOptions{}), metrics, nil, nil, nil)
+
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d", w.Code)
+	}
+	for _, want := range []string{"ct_archive_serve_archive_logs_discovered 9", "ct_archive_serve_archive_zip_parts_discovered 23"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("GET /metrics body lacks %q", want)
+		}
+	}
+}
+
 func TestHTTPMethodPolicy_UnsupportedMethods_405(t *testing.T) {
 	t.Parallel()
 

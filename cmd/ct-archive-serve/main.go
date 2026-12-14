@@ -14,6 +14,7 @@ import (
 	ctarchiveserve "ct-archive-serve/internal/ct-archive-serve"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
 func main() {
@@ -122,6 +123,7 @@ func main() {
 	// Initialize metrics
 	logger.Debug("Initializing metrics")
 	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := ctarchiveserve.NewMetrics(reg)
 
 	// Select the archive backend: where zip parts are discovered and read.

@@ -1,9 +1,11 @@
 package ctarchiveserve
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // Metrics provides low-cardinality Prometheus metrics for ct-archive-serve.
@@ -14,6 +16,8 @@ import (
 //
 // Metrics MUST NOT be labeled by status code, endpoint name, or full request path.
 type Metrics struct {
+	gatherer prometheus.Gatherer
+
 	logListV3JSONRequestsTotal   prometheus.Counter
 	logListV3JSONRequestDuration prometheus.Histogram
 
@@ -35,13 +39,20 @@ type Metrics struct {
 	entryCacheItems     prometheus.Gauge
 }
 
-// NewMetrics constructs and registers the service's metrics.
+// NewMetrics constructs and registers the service's metrics. If reg is also
+// a prometheus.Gatherer (as a *prometheus.Registry is), Handler serves it;
+// otherwise Handler serves the default registry.
 func NewMetrics(reg prometheus.Registerer) *Metrics {
 	if reg == nil {
 		reg = prometheus.DefaultRegisterer
 	}
+	gatherer, ok := reg.(prometheus.Gatherer)
+	if !ok {
+		gatherer = prometheus.DefaultGatherer
+	}
 
 	m := &Metrics{
+		gatherer: gatherer,
 		logListV3JSONRequestsTotal: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: "ct_archive_serve",
 			Subsystem: "http",
@@ -147,6 +158,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	)
 
 	return m
+}
+
+// Handler serves the registry the metrics were registered with.
+func (m *Metrics) Handler() http.Handler {
+	if m == nil {
+		return promhttp.Handler()
+	}
+	return promhttp.HandlerFor(m.gatherer, promhttp.HandlerOpts{})
 }
 
 func (m *Metrics) ObserveLogListV3JSONRequest(d time.Duration) {

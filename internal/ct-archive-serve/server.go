@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // copyBufPool is a sync.Pool for reusable 32KB buffers used with io.CopyBuffer.
@@ -128,11 +127,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// For HEAD requests, use a response writer that discards the body
 	if r.Method == http.MethodHead {
 		headWriter := &headResponseWriter{ResponseWriter: w}
-		promhttp.Handler().ServeHTTP(headWriter, r)
+		s.metrics.Handler().ServeHTTP(headWriter, r)
 		return
 	}
 	
-	promhttp.Handler().ServeHTTP(w, r)
+	s.metrics.Handler().ServeHTTP(w, r)
 }
 
 // headResponseWriter wraps http.ResponseWriter to discard body for HEAD requests.
