@@ -18,7 +18,7 @@ import (
 
 // newGzipTestServer builds a Server over one log folder (ct_test_log) whose
 // 000.zip holds files, using the given zip method and cache setting.
-func newGzipTestServer(t *testing.T, method uint16, files map[string][]byte, caches, disableGzip bool) (*Server, string) {
+func newGzipTestServer(t *testing.T, method uint16, files map[string][]byte, caches, disableGzip bool) (server *Server, zipPath string) {
 	t.Helper()
 
 	root := t.TempDir()
@@ -26,7 +26,7 @@ func newGzipTestServer(t *testing.T, method uint16, files map[string][]byte, cac
 	if err := os.MkdirAll(logFolder, 0o700); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
-	zipPath := filepath.Join(logFolder, "000.zip")
+	zipPath = filepath.Join(logFolder, "000.zip")
 	mustCreateZipWithMethod(t, zipPath, method, files)
 
 	cfg := Config{
@@ -98,7 +98,11 @@ func TestServer_DataTileGzip_RealHTTPClient(t *testing.T) {
 	defer ts.Close()
 
 	t.Run("transparent decompression", func(t *testing.T) {
-		resp, err := ts.Client().Get(ts.URL + "/test_log/tile/data/x000")
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/test_log/tile/data/x000", nil)
+		if err != nil {
+			t.Fatalf("NewRequest error = %v", err)
+		}
+		resp, err := ts.Client().Do(req)
 		if err != nil {
 			t.Fatalf("GET error = %v", err)
 		}
@@ -260,7 +264,7 @@ func TestServer_DataTileGzip_Concurrent(t *testing.T) {
 		wg.Go(func() {
 			name := "tile/data/x00" + strconv.Itoa(g%4)
 			w := httptest.NewRecorder()
-			server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/test_log/"+name, nil))
+			server.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/"+name, nil))
 			if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" {
 				errs <- name + ": bad status or encoding"
 				return

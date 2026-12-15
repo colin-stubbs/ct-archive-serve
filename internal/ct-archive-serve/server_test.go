@@ -29,7 +29,7 @@ func TestHTTPMethodPolicy_SupportedRoutes_GETAndHEAD(t *testing.T) {
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
 	// Test /metrics accepts GET
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -37,7 +37,7 @@ func TestHTTPMethodPolicy_SupportedRoutes_GETAndHEAD(t *testing.T) {
 	}
 
 	// Test /metrics accepts HEAD
-	req = httptest.NewRequest(http.MethodHead, "/metrics", nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/metrics", nil)
 	w = httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -63,7 +63,7 @@ func TestHTTPMethodPolicy_UnsupportedMethods_405(t *testing.T) {
 
 	for _, method := range methods {
 		t.Run(method, func(t *testing.T) {
-			req := httptest.NewRequest(method, "/metrics", nil)
+			req := httptest.NewRequestWithContext(t.Context(), method, "/metrics", nil)
 			w := httptest.NewRecorder()
 			server.ServeHTTP(w, req)
 			if w.Code != http.StatusMethodNotAllowed {
@@ -92,7 +92,7 @@ func TestHTTPMethodPolicy_UnknownRoutes_404(t *testing.T) {
 
 	for _, method := range methods {
 		t.Run(method, func(t *testing.T) {
-			req := httptest.NewRequest(method, "/unknown/route", nil)
+			req := httptest.NewRequestWithContext(t.Context(), method, "/unknown/route", nil)
 			w := httptest.NewRecorder()
 			server.ServeHTTP(w, req)
 			if w.Code != http.StatusNotFound {
@@ -114,7 +114,7 @@ func TestPublicBaseURL_UntrustedSource_UsesHost(t *testing.T) {
 	metrics := NewMetrics(prometheus.NewRegistry())
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 	req.Host = "example.com"
 	req.RemoteAddr = "192.168.1.100:12345" // untrusted IP
 	req.Header.Set("X-Forwarded-Host", "evil.com")
@@ -140,7 +140,7 @@ func TestPublicBaseURL_TrustedSource_UsesXForwarded(t *testing.T) {
 	metrics := NewMetrics(prometheus.NewRegistry())
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 	req.Host = "example.com"
 	req.RemoteAddr = "127.0.0.1:12345" // trusted IP
 	req.Header.Set("X-Forwarded-Host", "proxy.example.com")
@@ -166,7 +166,7 @@ func TestPublicBaseURL_TrustedSource_NoXForwarded_UsesHost(t *testing.T) {
 	metrics := NewMetrics(prometheus.NewRegistry())
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 	req.Host = "example.com"
 	req.RemoteAddr = "127.0.0.1:12345" // trusted IP, but no X-Forwarded-* headers
 
@@ -190,7 +190,7 @@ func TestPublicBaseURL_CommaSeparated_FirstNonEmpty(t *testing.T) {
 	metrics := NewMetrics(prometheus.NewRegistry())
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 	req.Host = "example.com"
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Forwarded-Host", " , proxy.example.com , other.com")
@@ -216,7 +216,7 @@ func TestPublicBaseURL_SchemeLowercased(t *testing.T) {
 	metrics := NewMetrics(prometheus.NewRegistry())
 	server := NewServer(cfg, logger, metrics, nil, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 	req.Host = "example.com"
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Forwarded-Proto", "HTTPS")
@@ -258,7 +258,7 @@ func TestServer_HandleCheckpoint_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/checkpoint", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/checkpoint", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -294,7 +294,7 @@ func TestServer_HandleCheckpoint_404(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/nonexistent/checkpoint", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nonexistent/checkpoint", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -334,7 +334,7 @@ func TestServer_HandleCheckpoint_HEAD(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodHead, "/test_log/checkpoint", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/test_log/checkpoint", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -377,7 +377,7 @@ func TestServer_HandleLogV3JSON_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/log.v3.json", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/log.v3.json", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -421,7 +421,7 @@ func TestServer_HandleHashTile_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/tile/0/x000", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/tile/0/x000", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -468,7 +468,7 @@ func TestServer_HandleDataTile_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/tile/data/x000", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/tile/data/x000", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -668,7 +668,7 @@ func TestServer_HandleHashTile_Partial_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/tile/0/x000.p/128", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/tile/0/x000.p/128", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -711,7 +711,7 @@ func TestServer_HandleIssuer_200(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/test_log/issuer/abc123def456", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/issuer/abc123def456", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -747,7 +747,7 @@ func TestServer_HandleIssuer_404(t *testing.T) {
 	zr := NewZipReader(zic)
 	server := NewServer(cfg, logger, metrics, archiveIndex, zr, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/nonexistent/issuer/abc123", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nonexistent/issuer/abc123", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
