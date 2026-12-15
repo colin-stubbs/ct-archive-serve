@@ -161,7 +161,7 @@ func (zr *ZipReader) OpenEntryGzip(ctx context.Context, zipPath, entryName strin
 // data from the part as it is consumed. It takes over h, which is released
 // when the returned entry is closed (or on error).
 func (zr *ZipReader) streamGzip(ctx context.Context, h *PartHandle, zipPath, entryName string, meta entryMeta) (*Entry, error) {
-	dataOff, err := zr.readLocalHeader(ctx, h, zipPath, entryName, meta)
+	data, err := zr.openData(ctx, h, zipPath, entryName, meta)
 	if err != nil {
 		h.Release()
 		return nil, err
@@ -171,31 +171,63 @@ func (zr *ZipReader) streamGzip(ctx context.Context, h *PartHandle, zipPath, ent
 	binary.LittleEndian.PutUint32(trailer[4:8], uint32(meta.uncompressedSize)) //nolint:gosec // ISIZE is defined mod 2^32
 
 	csize := int64(meta.compressedSize) //nolint:gosec // bounded by maxEntryBytes in acquireEntry
-	data, err := h.Part.OpenRange(ctx, dataOff, csize)
-	if err != nil {
-		h.Release()
-		return nil, zr.readFailed(zipPath, entryName, err)
-	}
 	body := io.MultiReader(bytes.NewReader(gzipHeader[:]), data, bytes.NewReader(trailer[:]))
 	return &Entry{ReadCloser: &handleReader{Reader: body, data: data, h: h}, Size: csize + gzipFramingSize, Gzip: true}, nil
 }
 
-// readLocalHeader reads and checks the local file header of the entry and
-// returns the offset of its data in the part.
-func (zr *ZipReader) readLocalHeader(ctx context.Context, h *PartHandle, zipPath, entryName string, meta entryMeta) (int64, error) {
-	off := int64(meta.headerOffset) //nolint:gosec // bounded by the central directory offset when indexed
-	buf := make([]byte, min(int64(localHeaderLen+int(meta.nameLen)), h.Index.size-off))
-	if err := h.Part.ReadAt(ctx, buf, off); err != nil {
-		return 0, zr.readFailed(zipPath, entryName, err)
+// openData returns the stored data of the entry as a stream. Like readRaw, it
+// reads the local header and the data in one ranged read, with
+// localHeaderSlack bytes to cover a local extra field: on S3 every read is a
+// request, and its cost in the store does not shrink with its size. Only a
+// longer extra field costs a second read.
+func (zr *ZipReader) openData(ctx context.Context, h *PartHandle, zipPath, entryName string, meta entryMeta) (io.ReadCloser, error) {
+	off := int64(meta.headerOffset)     //nolint:gosec // bounded by the central directory offset when indexed
+	csize := int64(meta.compressedSize) //nolint:gosec // bounded by maxEntryBytes in acquireEntry
+	hdr := make([]byte, localHeaderLen+int(meta.nameLen))
+	rc, err := h.Part.OpenRange(ctx, off, min(int64(len(hdr)+localHeaderSlack)+csize, h.Index.size-off))
+	if err != nil {
+		return nil, zr.readFailed(zipPath, entryName, err)
 	}
-	if err := checkLocalHeader(buf, entryName); err != nil {
-		return 0, zr.corrupt(zipPath, entryName, err)
+	fail := func(err error) (io.ReadCloser, error) {
+		_ = rc.Close() //nolint:errcheck // the read already failed
+		return nil, err
 	}
-	dataOff := off + int64(localHeaderLen+len(entryName)+int(binary.LittleEndian.Uint16(buf[28:])))
-	if dataOff+int64(meta.compressedSize) > h.Index.size { //nolint:gosec // bounded by maxEntryBytes in acquireEntry
-		return 0, zr.corrupt(zipPath, entryName, errors.New("entry data runs past the end of the part"))
+	if _, err := io.ReadFull(rc, hdr); err != nil {
+		return fail(zr.readFailed(zipPath, entryName, err))
 	}
-	return dataOff, nil
+	if err := checkLocalHeader(hdr, entryName); err != nil {
+		return fail(zr.corrupt(zipPath, entryName, err))
+	}
+	extra := int64(binary.LittleEndian.Uint16(hdr[28:]))
+	dataOff := off + int64(len(hdr)) + extra
+	if dataOff+csize > h.Index.size {
+		return fail(zr.corrupt(zipPath, entryName, errors.New("entry data runs past the end of the part")))
+	}
+	if extra > localHeaderSlack {
+		_ = rc.Close() //nolint:errcheck // nothing was read past the header
+		data, err := h.Part.OpenRange(ctx, dataOff, csize)
+		if err != nil {
+			return nil, zr.readFailed(zipPath, entryName, err)
+		}
+		return data, nil
+	}
+	if _, err := io.CopyN(io.Discard, rc, extra); err != nil {
+		return fail(zr.readFailed(zipPath, entryName, err))
+	}
+	return &rangeTail{Reader: io.LimitReader(rc, csize), rc: rc}, nil
+}
+
+// rangeTail reads the entry data out of a ranged read that runs up to
+// localHeaderSlack bytes past it. Close reads those bytes first, so that the
+// connection under an S3 read can be reused.
+type rangeTail struct {
+	io.Reader
+	rc io.ReadCloser
+}
+
+func (r *rangeTail) Close() error {
+	_, _ = io.CopyN(io.Discard, r.rc, localHeaderSlack) //nolint:errcheck // best effort: draining only helps reuse
+	return r.rc.Close()                                 //nolint:wrapcheck // handleReader.Close wraps it
 }
 
 // checkLocalHeader checks that buf starts with a local file header for name.

@@ -3,10 +3,13 @@ package ctarchiveserve
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -170,5 +173,104 @@ func TestZipReader_StreamHoldsPart(t *testing.T) {
 	}
 	if store.closes.Load() != 1 {
 		t.Fatalf("closes = %d after the body was closed, want 1", store.closes.Load())
+	}
+}
+
+// readCountingStore counts the range reads (ReadAt and OpenRange) made on the
+// parts it opens.
+type readCountingStore struct {
+	inner PartStore
+	reads atomic.Int64
+}
+
+func (s *readCountingStore) Open(ctx context.Context, key string) (Part, error) {
+	p, err := s.inner.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &readCountingPart{Part: p, reads: &s.reads}, nil
+}
+
+type readCountingPart struct {
+	Part
+	reads *atomic.Int64
+}
+
+func (p *readCountingPart) ReadAt(ctx context.Context, b []byte, off int64) error {
+	p.reads.Add(1)
+	return p.Part.ReadAt(ctx, b, off) //nolint:wrapcheck // test wrapper
+}
+
+func (p *readCountingPart) OpenRange(ctx context.Context, off, n int64) (io.ReadCloser, error) {
+	p.reads.Add(1)
+	return p.Part.OpenRange(ctx, off, n) //nolint:wrapcheck // test wrapper
+}
+
+// TestZipReader_StreamOneRead checks that a streamed data tile costs one range
+// read on an indexed part (on S3, one request), and a second one only when its
+// local extra field is longer than localHeaderSlack.
+func TestZipReader_StreamOneRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		extra     int
+		wantReads int64
+	}{
+		{"no extra field", 0, 1},
+		{"short extra field", 40, 1},
+		{"extra field filling the slack", localHeaderSlack, 1},
+		{"extra field past the slack", localHeaderSlack + 4, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := tileLikePayload(100_000)
+			path := filepath.Join(t.TempDir(), "000.zip")
+			mustCreateZipWithExtra(t, path, "tile/data/x000", want, tc.extra)
+			store := &readCountingStore{inner: NewLocalPartStore()}
+			zr := NewZipReader(NewPartCache(store, PartCacheOptions{}))
+			if _, _, err := zr.StatEntryGzip(t.Context(), path, "tile/data/x000"); err != nil { // loads the index
+				t.Fatal(err)
+			}
+
+			before := store.reads.Load()
+			e, err := zr.OpenEntryGzip(t.Context(), path, "tile/data/x000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gunzip(t, readEntry(t, e)); !bytes.Equal(got, want) { // readEntry closes e
+				t.Fatalf("streamed content mismatch: %d bytes, want %d", len(got), len(want))
+			}
+			if got := store.reads.Load() - before; got != tc.wantReads {
+				t.Errorf("range reads = %d, want %d", got, tc.wantReads)
+			}
+		})
+	}
+}
+
+// mustCreateZipWithExtra writes a zip at path with one Deflate entry whose
+// local and central headers carry an extra field of extraLen bytes (an
+// unknown block, which readers skip).
+func mustCreateZipWithExtra(t *testing.T, path, name string, contents []byte, extraLen int) {
+	t.Helper()
+	var extra []byte
+	if extraLen > 0 {
+		extra = make([]byte, extraLen)
+		binary.LittleEndian.PutUint16(extra[0:], 0xcafe)
+		binary.LittleEndian.PutUint16(extra[2:], uint16(extraLen-4)) //nolint:gosec // test sizes are small
+	}
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	fw, err := w.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Extra: extra})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
