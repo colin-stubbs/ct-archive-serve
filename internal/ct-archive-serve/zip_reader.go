@@ -30,7 +30,7 @@ const gzipCacheKeySuffix = "\x00gzip"
 type Entry struct {
 	io.ReadCloser
 
-	// Size is the exact number of bytes the ReadCloser yields.
+	// Size is the exact number of bytes the ReadCloser yields, or -1 if unknown.
 	Size int64
 	// Gzip is true when the bytes are a gzip member (Content-Encoding: gzip)
 	// rather than the entry's decompressed content.

@@ -55,6 +55,38 @@ func TestParseConfig_Defaults(t *testing.T) {
 	if len(cfg.HTTPTrustedSources) != 0 {
 		t.Fatalf("HTTPTrustedSources length = %d, want 0", len(cfg.HTTPTrustedSources))
 	}
+	if cfg.DisableDataTileGzip {
+		t.Fatalf("DisableDataTileGzip = true, want false (gzip on by default)")
+	}
+}
+
+func TestParseConfig_DataTileGzip(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		value       string
+		wantDisable bool
+	}{
+		{"", false},
+		{"true", false},
+		{"1", false},
+		{"TRUE", false},
+		{"false", true},
+		{"0", true},
+		{" false ", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := parseConfigFromMap(map[string]string{"CT_DATA_TILE_GZIP": tc.value})
+			if err != nil {
+				t.Fatalf("parseConfigFromMap() error = %v", err)
+			}
+			if cfg.DisableDataTileGzip != tc.wantDisable {
+				t.Fatalf("DisableDataTileGzip = %v, want %v", cfg.DisableDataTileGzip, tc.wantDisable)
+			}
+		})
+	}
 }
 
 func TestParseConfig_InvalidValues(t *testing.T) {
@@ -103,6 +135,10 @@ func TestParseConfig_InvalidValues(t *testing.T) {
 		{
 			name: "invalid http max header bytes zero",
 			env:  map[string]string{"CT_HTTP_MAX_HEADER_BYTES": "0"},
+		},
+		{
+			name: "invalid data tile gzip",
+			env:  map[string]string{"CT_DATA_TILE_GZIP": "maybe"},
 		},
 		{
 			name: "invalid trusted sources entry",

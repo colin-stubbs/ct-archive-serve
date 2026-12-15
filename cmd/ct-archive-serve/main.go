@@ -147,6 +147,10 @@ func main() {
 		logger.Debug("Entry content cache disabled (CT_ENTRY_CACHE_MAX_BYTES=0)")
 	}
 
+	if cfg.DisableDataTileGzip {
+		logger.Info("Gzip data tile serving disabled (CT_DATA_TILE_GZIP=false); data tiles will be sent decompressed")
+	}
+
 	// Initialize zip reader
 	logger.Debug("Initializing zip reader")
 	zipReader := ctarchiveserve.NewZipReader(zipIntegrityCache)

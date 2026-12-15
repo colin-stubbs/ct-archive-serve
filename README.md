@@ -142,6 +142,7 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
+- `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read.
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
 
 ### CLI Flags

@@ -570,6 +570,72 @@ func TestServer_HandleDataTile_Encoding(t *testing.T) {
 	}
 }
 
+// TestServer_HandleDataTile_GzipDisabled checks that with DisableDataTileGzip
+// (CT_DATA_TILE_GZIP=false) Deflate data tiles are inflated and sent without
+// Content-Encoding, with and without the entry content cache.
+func TestServer_HandleDataTile_GzipDisabled(t *testing.T) {
+	t.Parallel()
+
+	payload := tileLikePayload(50_000)
+	for _, withCaches := range []bool{false, true} {
+		for _, httpMethod := range []string{http.MethodGet, http.MethodHead} {
+			name := httpMethod
+			if withCaches {
+				name += " cached"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				root := t.TempDir()
+				logFolder := filepath.Join(root, "ct_test_log")
+				if err := os.MkdirAll(logFolder, 0o700); err != nil {
+					t.Fatalf("MkdirAll() error = %v", err)
+				}
+				mustCreateZipWithMethod(t, filepath.Join(logFolder, "000.zip"), zip.Deflate, map[string][]byte{
+					"tile/data/x000": payload,
+				})
+
+				cfg := Config{
+					ArchivePath:          root,
+					ArchiveFolderPattern: "ct_*",
+					ArchiveFolderPrefix:  "ct_",
+					DisableDataTileGzip:  true,
+				}
+				metrics := NewMetrics(prometheus.NewRegistry())
+				archiveIndex, err := NewArchiveIndex(cfg, NewLogger(LoggerOptions{}), metrics)
+				if err != nil {
+					t.Fatalf("NewArchiveIndex() error = %v", err)
+				}
+				server := NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(withCaches, withCaches), nil)
+
+				// Serve twice so the second request is a cache hit when caches are on.
+				for i := range 2 {
+					req := httptest.NewRequestWithContext(t.Context(), httpMethod, "/test_log/tile/data/x000", nil)
+					req.Header.Set("Accept-Encoding", "gzip")
+					w := httptest.NewRecorder()
+					server.ServeHTTP(w, req)
+
+					if w.Code != http.StatusOK {
+						t.Fatalf("request %d: status = %d, want %d", i, w.Code, http.StatusOK)
+					}
+					if ce := w.Header().Get("Content-Encoding"); ce != "" {
+						t.Fatalf("request %d: Content-Encoding = %q, want none", i, ce)
+					}
+					if httpMethod == http.MethodHead {
+						if w.Body.Len() != 0 {
+							t.Fatalf("request %d: HEAD body length = %d, want 0", i, w.Body.Len())
+						}
+						continue
+					}
+					if !bytes.Equal(w.Body.Bytes(), payload) {
+						t.Fatalf("request %d: body mismatch: %d bytes, want %d", i, w.Body.Len(), len(payload))
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestServer_HandleHashTile_Partial_200(t *testing.T) {
 	t.Parallel()
 

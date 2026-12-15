@@ -1,3 +1,10 @@
+* 2026-12-16 - Make gzip data tile serving configurable
+
+- Added `CT_DATA_TILE_GZIP` (default `true`). Setting it to `false` inflates data tiles and sends them without `Content-Encoding`, as before the gzip passthrough change
+- Config.DisableDataTileGzip is the opt-out flag, so a zero-value Config keeps gzip on
+- Invalid values fail startup
+- Added config and server tests for the toggle (GET and HEAD, with and without caches), and updated spec.md (NFR-004a), contracts/http.md and the READMEs
+
 * 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
 
 - Added ZipReader.OpenEntryGzip: for Deflate entries it frames the stored DEFLATE stream as a gzip member (fixed header, (*zip.File).OpenRaw bytes, then a CRC-32/ISIZE trailer from the central directory), with no inflate or recompression
