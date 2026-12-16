@@ -12,8 +12,9 @@ See the top-level `README.md` for a complete list of environment variables. Key 
 - `CT_ARCHIVE_REFRESH_INTERVAL`: Interval for refreshing archive index (default: 5m)
 - `CT_ZIP_CACHE_MAX_OPEN`: Maximum number of open zip parts to cache (default: 2048)
 - `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: 64)
-- `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of decompressed entry content to cache (default: 256MiB, set to 0 to disable)
+- `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache (default: 256MiB, set to 0 to disable). Data tiles are cached gzip-encoded, other entries decompressed.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: 5m)
+- `CT_DATA_TILE_GZIP`: Serve Deflate data tiles gzip-encoded without recompressing (default: true). Set to false to send them decompressed.
 - `CT_HTTP_*`: HTTP server timeout and limit configuration
 
 ## Routing Summary

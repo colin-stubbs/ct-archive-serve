@@ -1,3 +1,22 @@
+* 2026-12-16 - Make gzip data tile serving configurable
+
+- Added `CT_DATA_TILE_GZIP` (default `true`). Setting it to `false` inflates data tiles and sends them without `Content-Encoding`, as before the gzip passthrough change
+- Config.DisableDataTileGzip is the opt-out flag, so a zero-value Config keeps gzip on
+- Invalid values fail startup
+- Added config and server tests for the toggle (GET and HEAD, with and without caches), and updated spec.md (NFR-004a), contracts/http.md and the READMEs
+
+* 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
+
+- Added ZipReader.OpenEntryGzip: for Deflate entries it frames the stored DEFLATE stream as a gzip member (fixed header, (*zip.File).OpenRaw bytes, then a CRC-32/ISIZE trailer from the central directory), with no inflate or recompression
+- handleDataTile now sends `Content-Encoding: gzip` for Deflate data tiles, without Accept-Encoding negotiation (static-ct-api: clients MUST support gzip on data tiles), and always sets `Content-Length`. Stored entries are sent as before
+- Hash tiles, checkpoint, log.v3.json and issuers are unchanged
+- The entry content cache keeps gzip-framed data tiles under a separate key, so they take about 1.8x less memory than decompressed tiles
+- Refactored ZipReader so OpenEntry and OpenEntryGzip share one lookup path (lookupFile, finish, invalidate)
+- Added tests (Deflate and Stored entries with every cache combination, byte-for-byte gzip framing, errors, cache key separation, HTTP headers and HEAD) and BenchmarkZipReader_DataTile (inflate about 1.2 ms vs passthrough about 13 µs for a 350 KB tile)
+- Updated spec.md (NFR-003, SC-002, new NFR-004a), contracts/http.md, plan.md and the READMEs
+- Bumped Go from 1.25.7 to 1.27.5 (go.mod, Dockerfile, CI, docs): Go 1.25 is out of support, and the latest dependencies require Go 1.26 or later
+- Upgraded dependencies to their latest versions: certificate-transparency-go v1.5.0, prometheus/client_golang v1.25.0, client_model v0.6.3, x/sync v0.25.0, x/crypto v0.61.0, x/sys v0.51.0, protobuf v1.36.12
+
 * 2026-02-20 - Add dev branch container image builds with "test" tag
 
 - Updated `.github/workflows/image.yml` to trigger on pushes to the `dev` branch in addition to `main`
