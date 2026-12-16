@@ -4,6 +4,8 @@
 - Config.DisableDataTileGzip is the opt-out flag, so a zero-value Config keeps gzip on
 - Invalid values fail startup
 - Added config and server tests for the toggle (GET and HEAD, with and without caches), and updated spec.md (NFR-004a), contracts/http.md and the READMEs
+- Added end-to-end gzip tests: real HTTP client round trip, partial tiles, 404s, corrupt entries with gzip on and off, concurrent requests
+- CI: pinned aquasecurity/trivy-action to v0.36.0 by commit SHA (the 0.33.1 tag no longer exists) and switched tests to context-taking requests for the latest golangci-lint noctx check
 
 * 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
 
@@ -16,6 +18,13 @@
 - Updated spec.md (NFR-003, SC-002, new NFR-004a), contracts/http.md, plan.md and the READMEs
 - Bumped Go from 1.25.7 to 1.27.5 (go.mod, Dockerfile, CI, docs): Go 1.25 is out of support, and the latest dependencies require Go 1.26 or later
 - Upgraded dependencies to their latest versions: certificate-transparency-go v1.5.0, prometheus/client_golang v1.25.0, client_model v0.6.3, x/sync v0.25.0, x/crypto v0.61.0, x/sys v0.51.0, protobuf v1.36.12
+
+* 2026-02-20 - Add dev branch container image builds with "test" tag
+
+- Updated `.github/workflows/image.yml` to trigger on pushes to the `dev` branch in addition to `main`
+- Added conditional `test` tag via `docker/metadata-action` so dev branch builds produce `:test` tagged images
+- Main branch continues to produce `:latest` tagged images
+- Utilise environment variable in compose.yml to select image tag, defaults to latest
 
 * 2026-02-16 - Bump Go to 1.25.7 to fix crypto/tls vulnerability GO-2026-4337
 
