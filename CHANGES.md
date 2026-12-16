@@ -1,3 +1,10 @@
+* 2026-12-16 - Add compose-test.yml to try the S3 backend against Garage
+
+- `compose-test.yml`: Garage S3 server, a `garage-init` container (garage CLI and curl, `tests/extended/Dockerfile.garage-init`) that configures it and uploads archive parts with SigV4, and `ct-archive-serve` on the S3 backend. Uploads the committed sample part (`tests/extended/sample-archive`) or any archive directory given in `CT_TEST_ARCHIVE_DIR`; re-running the init is safe
+- `make test-extended` now runs on this stack (plus a gzip-off server from `tests/extended/compose.yml`) instead of its own compose file and Go seed command
+- The sample part is committed, and a test keeps it in step with the generator (`go test ./tests/extended/sample -update` regenerates it)
+- Makefile: `make clean` no longer deletes files under `qbittorrent/`; removed the `docs/` trivy skip and semgrep install (unused), and fixed `install-tools` on apt and the Docker Hub push tag
+
 * 2026-12-16 - Merge the S3 backend (PR #13) into dev, and test it end to end
 
 - Merged pimvanpelt's PartStore and S3 backend on top of the gzip data tile opt-out and the EntryContentCache race fix. `CT_DATA_TILE_GZIP=false` still works with the new ZipReader; data tiles sent decompressed now carry `Content-Length` on GET and HEAD alike (new ZipReader.StatEntry)

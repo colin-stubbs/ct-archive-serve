@@ -1,47 +1,23 @@
 ---
-# Extended end-to-end tests: a Garage S3 server holding a sample archive part,
-# and two ct-archive-serve containers reading it through the S3 backend, one
-# with gzip data tiles (the default) and one with CT_DATA_TILE_GZIP=false.
-# Driven by tests/extended/run.sh (make test-extended); not for production.
-name: ct-archive-serve-extended
-
-x-ct-archive-serve: &ct-archive-serve
-  build:
-    context: ../..
-    dockerfile: Dockerfile
-  image: ct-archive-serve:extended-test
-  depends_on:
-    - garage
-  environment: &ct-env
-    CT_ARCHIVE_BACKEND: s3
-    CT_ARCHIVE_S3_ENDPOINT: http://garage:3900
-    CT_ARCHIVE_S3_BUCKET: ${CT_ARCHIVE_S3_BUCKET}
-    CT_ARCHIVE_S3_PREFIX: ${CT_ARCHIVE_S3_PREFIX}
-    CT_ARCHIVE_S3_REGION: ${CT_ARCHIVE_S3_REGION}
-    CT_ARCHIVE_S3_ACCESS_KEY_ID: ${CT_ARCHIVE_S3_ACCESS_KEY_ID}
-    CT_ARCHIVE_S3_SECRET_ACCESS_KEY: ${CT_ARCHIVE_S3_SECRET_ACCESS_KEY}
-    CT_ARCHIVE_S3_PATH_STYLE: "true"
-    CT_ARCHIVE_S3_TIMEOUT: 5s
-    CT_ARCHIVE_REFRESH_INTERVAL: 2s
-    CT_LOGLISTV3_JSON_REFRESH_INTERVAL: 2s
-
+# Override for compose-test.yml used by run.sh (make test-extended): adds a
+# second ct-archive-serve with CT_DATA_TILE_GZIP=false next to the default
+# one. Paths here are relative to the repository root (compose-test.yml).
 services:
-  garage:
-    image: ${GARAGE_IMAGE:-docker.io/dxflrs/garage:v2.6.0}
-    volumes:
-      - ./garage.toml:/etc/garage.toml:ro
-    ports:
-      - "127.0.0.1:${GARAGE_PORT:-3900}:3900"
-
-  ct-archive-serve-gzip:
-    <<: *ct-archive-serve
-    ports:
-      - "127.0.0.1:${CT_EXTENDED_GZIP_PORT:-18081}:8080"
-
   ct-archive-serve-nogzip:
-    <<: *ct-archive-serve
+    image: ${CT_ARCHIVE_SERVE_TEST_IMAGE:-ct-archive-serve:test}
+    depends_on:
+      garage-init:
+        condition: service_completed_successfully
     environment:
-      <<: *ct-env
+      CT_ARCHIVE_BACKEND: s3
+      CT_ARCHIVE_S3_ENDPOINT: http://garage:3900
+      CT_ARCHIVE_S3_BUCKET: ct-archive-test
+      CT_ARCHIVE_S3_PREFIX: archive
+      CT_ARCHIVE_S3_REGION: garage
+      CT_ARCHIVE_S3_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      CT_ARCHIVE_S3_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CT_ARCHIVE_S3_PATH_STYLE: "true"
+      CT_ARCHIVE_S3_TIMEOUT: 5s
       CT_DATA_TILE_GZIP: "false"
     ports:
       - "127.0.0.1:${CT_EXTENDED_NOGZIP_PORT:-18082}:8080"
