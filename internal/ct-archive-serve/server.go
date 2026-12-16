@@ -388,11 +388,11 @@ func (s *Server) openDataTile(ctx context.Context, zipPath, entryName string) (*
 
 // statDataTile returns the size and encoding a data tile would be sent with,
 // from the part index alone, honouring Config.DisableDataTileGzip.
-func (s *Server) statDataTile(ctx context.Context, zipPath, entryName string) (int64, bool, error) {
+func (s *Server) statDataTile(ctx context.Context, zipPath, entryName string) (size int64, gzip bool, err error) {
 	if !s.cfg.DisableDataTileGzip {
 		return s.zipReader.StatEntryGzip(ctx, zipPath, entryName)
 	}
-	size, err := s.zipReader.StatEntry(ctx, zipPath, entryName)
+	size, err = s.zipReader.StatEntry(ctx, zipPath, entryName)
 	return size, false, err
 }
 

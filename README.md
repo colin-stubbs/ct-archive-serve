@@ -297,6 +297,7 @@ internal/ct-archive-serve/   # Core implementation
 ### Local Tooling
 
 - `make test`: Run tests
+- `make test-extended`: Run end-to-end tests in containers (needs Docker with compose, or `COMPOSE="podman compose"`). It starts a single-node [Garage](https://garagehq.deuxfleurs.fr/) S3 server, uploads a small sample archive part (`tests/extended/sample`) with authenticated requests, starts two `ct-archive-serve` containers on the S3 backend (`CT_DATA_TILE_GZIP` on and off), and checks every asset type over HTTP: gzip data tiles (headers, `Content-Length`, CRC-checked gunzip against the original bytes, HEAD), the opt-out, hash tiles, issuers, `logs.v3.json`, 404s, and the S3 metrics. `KEEP=1` leaves the containers running; `BUILD=0` reuses an existing `ct-archive-serve:extended-test` image. CI runs it as the `test-extended` job.
 - `make lint`: Run linters (requires `golangci-lint`)
 - `make security`: Run security checks (optionally uses `govulncheck` and `trivy` if installed)
 

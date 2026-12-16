@@ -75,3 +75,19 @@ jobs:
           name: trivy-results
           path: trivy-results.json
           retention-days: 30
+
+  test-extended:
+    # End-to-end: ct-archive-serve containers on a Garage S3 backend.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      - name: Extended tests (Garage S3 backend)
+        run: make test-extended

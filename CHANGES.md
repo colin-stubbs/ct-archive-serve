@@ -1,3 +1,10 @@
+* 2026-12-16 - Merge the S3 backend (PR #13) into dev, and test it end to end
+
+- Merged pimvanpelt's PartStore and S3 backend on top of the gzip data tile opt-out and the EntryContentCache race fix. `CT_DATA_TILE_GZIP=false` still works with the new ZipReader; data tiles sent decompressed now carry `Content-Length` on GET and HEAD alike (new ZipReader.StatEntry)
+- Added `CT_ARCHIVE_S3_MAX_RETRIES` (default `3`; minio-go retried 10 times) and `CT_ARCHIVE_S3_LIST_TIMEOUT` (default `5m`; bucket listings at startup and refresh had no deadline)
+- Added fault-injection tests for the S3 store: endpoint and credential validation, env vars wired through to the requests sent (path style, prefix, SigV4 key and region, anonymous), timeouts and 5xx answers (503 to clients, retried as configured, part index kept), listings failing on any page or by timeout (no partial result, previous index kept), and 403 not reported as not found
+- Added `make test-extended` (tests/extended): Garage S3 server with a sample archive part, two ct-archive-serve containers on the S3 backend (gzip on and off), and HTTP tests of data tile compression, other assets, 404s, `logs.v3.json` and S3 metrics. CI runs it as a separate job
+
 * 2026-12-14 - Read zip parts through a PartStore, with an S3 backend
 
 - Parse each part's central directory into a compact PartIndex (about 60 B per entry, versus several hundred for archive/zip), read entries with ReadAt, and cache open parts in a sharded, reference-counted PartCache

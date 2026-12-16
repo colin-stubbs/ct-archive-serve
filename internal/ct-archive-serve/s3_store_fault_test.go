@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,7 +68,7 @@ func newFaultyS3(t *testing.T, extra int) *faultyS3 {
 		op := s3Op(r)
 		q := r.URL.Query()
 		if op == "list" && fs.listPageSize.Load() > 0 && q.Has("list-type") {
-			q.Set("max-keys", fmt.Sprint(fs.listPageSize.Load()))
+			q.Set("max-keys", strconv.Itoa(int(fs.listPageSize.Load())))
 			r.URL.RawQuery = q.Encode()
 		}
 		fs.mu.Lock()
