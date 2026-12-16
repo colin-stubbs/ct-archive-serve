@@ -104,5 +104,13 @@ jobs:
         with:
           go-version: "1.27.5"
 
+      - name: Pull Docker Hub images through mirror.gcr.io
+        # Docker Hub has answered this runner's IPs with 401 and then 429 "too
+        # many failed login attempts"; Google's mirror serves the same images.
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+
       - name: Extended tests (Garage S3 backend)
         run: make test-extended
