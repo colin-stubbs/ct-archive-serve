@@ -68,6 +68,21 @@ jobs:
           format: json
           output: trivy-results.json
 
+      - name: Show trivy findings
+        # The scan above writes JSON to an artifact; print the findings in the
+        # log too, so a failure can be read without downloading it.
+        if: failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+
       - name: Upload trivy results
         uses: actions/upload-artifact@v4
         if: always()
