@@ -1,3 +1,7 @@
+* 2026-12-16 - Fix data race in EntryContentCache.Get
+
+- Get now looks up, promotes and reads an entry under one shard write lock. Before, it read item.data after releasing the lock, racing with Put replacing the data in place (found by `go test -race` in TestServer_DataTileGzip_Concurrent)
+
 * 2026-12-16 - Make gzip data tile serving configurable
 
 - Added `CT_DATA_TILE_GZIP` (default `true`). Setting it to `false` inflates data tiles and sends them without `Content-Encoding`, as before the gzip passthrough change
