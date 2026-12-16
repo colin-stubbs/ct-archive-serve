@@ -58,12 +58,14 @@ func tileLikePayload(n int) []byte {
 	return out[:n]
 }
 
-// newTestZipReader builds a ZipReader with the given optional caches.
-func newTestZipReader(partCache, entryCache bool) *ZipReader {
-	zr := NewZipReader(NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil))
-	if partCache {
-		zr.SetZipPartCache(NewZipPartCache(16, nil, 0))
-	}
+// newTestPartCache builds a PartCache over local files, as main.go does.
+func newTestPartCache(metrics *Metrics) *PartCache {
+	return NewPartCache(NewLocalPartStore(), PartCacheOptions{FailTTL: 5 * time.Minute, Metrics: metrics})
+}
+
+// newTestZipReader builds a ZipReader with an optional entry content cache.
+func newTestZipReader(entryCache bool) *ZipReader {
+	zr := NewZipReader(newTestPartCache(nil))
 	if entryCache {
 		zr.SetEntryContentCache(NewEntryContentCache(64<<20, nil))
 	}
@@ -106,13 +108,11 @@ func TestZipReader_OpenEntryGzip(t *testing.T) {
 		"tile":  tileLikePayload(350_000),
 	}
 	caches := []struct {
-		name              string
-		partCache, entryC bool
+		name   string
+		entryC bool
 	}{
-		{"no_caches", false, false},
-		{"part_cache", true, false},
-		{"entry_cache", false, true},
-		{"both_caches", true, true},
+		{"no_entry_cache", false},
+		{"entry_cache", true},
 	}
 	methods := []struct {
 		name     string
@@ -134,12 +134,12 @@ func TestZipReader_OpenEntryGzip(t *testing.T) {
 					files["tile/data/"+name] = p
 				}
 				mustCreateZipWithMethod(t, zipPath, m.method, files)
-				zr := newTestZipReader(c.partCache, c.entryC)
+				zr := newTestZipReader(c.entryC)
 
 				for name, want := range payloads {
 					// Twice: the second open is served from the entry cache when enabled.
 					for pass := range 2 {
-						e, err := zr.OpenEntryGzip(zipPath, "tile/data/"+name)
+						e, err := zr.OpenEntryGzip(t.Context(), zipPath, "tile/data/"+name)
 						if err != nil {
 							t.Fatalf("%s pass %d: OpenEntryGzip() error = %v", name, pass, err)
 						}
@@ -183,7 +183,7 @@ func TestZipReader_OpenEntryGzip_Framing(t *testing.T) {
 		t.Fatalf("ReadAll(raw) error = %v", err)
 	}
 
-	e, err := newTestZipReader(true, false).OpenEntryGzip(zipPath, "tile/data/x000")
+	e, err := newTestZipReader(false).OpenEntryGzip(t.Context(), zipPath, "tile/data/x000")
 	if err != nil {
 		t.Fatalf("OpenEntryGzip() error = %v", err)
 	}
@@ -231,7 +231,7 @@ func TestZipReader_OpenEntryGzip_Errors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := newTestZipReader(true, true).OpenEntryGzip(tt.zipPath, tt.entryName)
+			_, err := newTestZipReader(true).OpenEntryGzip(t.Context(), tt.zipPath, tt.entryName)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("OpenEntryGzip() error = %v, want %v", err, tt.want)
 			}
@@ -247,10 +247,10 @@ func TestZipReader_GzipAndPlainCachedSeparately(t *testing.T) {
 	want := []byte("data tile data")
 	zipPath := filepath.Join(t.TempDir(), "000.zip")
 	mustCreateZipWithMethod(t, zipPath, zip.Deflate, map[string][]byte{"tile/data/x000": want})
-	zr := newTestZipReader(true, true)
+	zr := newTestZipReader(true)
 
 	for range 2 {
-		e, err := zr.OpenEntryGzip(zipPath, "tile/data/x000")
+		e, err := zr.OpenEntryGzip(t.Context(), zipPath, "tile/data/x000")
 		if err != nil {
 			t.Fatalf("OpenEntryGzip() error = %v", err)
 		}
@@ -258,7 +258,7 @@ func TestZipReader_GzipAndPlainCachedSeparately(t *testing.T) {
 			t.Fatalf("OpenEntryGzip content = %q, want %q", got, want)
 		}
 
-		rc, err := zr.OpenEntry(zipPath, "tile/data/x000")
+		rc, err := zr.OpenEntry(t.Context(), zipPath, "tile/data/x000")
 		if err != nil {
 			t.Fatalf("OpenEntry() error = %v", err)
 		}
@@ -275,12 +275,12 @@ func BenchmarkZipReader_DataTile(b *testing.B) {
 	zipPath := filepath.Join(b.TempDir(), "000.zip")
 	createZipForBench(b, zipPath, map[string][]byte{"tile/data/x000": payload})
 
-	zr := newTestZipReader(true, false)
+	zr := newTestZipReader(false)
 	bufp, _ := copyBufPool.Get().(*[]byte) //nolint:errcheck // pool New always returns *[]byte
 
 	b.Run("inflate", func(b *testing.B) {
 		for b.Loop() {
-			rc, err := zr.OpenEntry(zipPath, "tile/data/x000")
+			rc, err := zr.OpenEntry(b.Context(), zipPath, "tile/data/x000")
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -292,7 +292,7 @@ func BenchmarkZipReader_DataTile(b *testing.B) {
 	})
 	b.Run("gzip_passthrough", func(b *testing.B) {
 		for b.Loop() {
-			e, err := zr.OpenEntryGzip(zipPath, "tile/data/x000")
+			e, err := zr.OpenEntryGzip(b.Context(), zipPath, "tile/data/x000")
 			if err != nil {
 				b.Fatal(err)
 			}

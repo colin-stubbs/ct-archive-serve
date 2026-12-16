@@ -6,12 +6,18 @@
   - Top-level directory containing per-log archive folders.
 - `CT_ARCHIVE_FOLDER_PATTERN` (default: `ct_*`)
   - Glob pattern (matched within `CT_ARCHIVE_PATH`) selecting folders to treat as individual log archives.
+- `CT_ARCHIVE_BACKEND` (default: `local`)
+  - `local` reads `CT_ARCHIVE_PATH`; `s3` reads parts from a bucket as `<prefix>/<folder>/NNN.zip` (spec `FR-014`), configured with:
+    - `CT_ARCHIVE_S3_ENDPOINT` and `CT_ARCHIVE_S3_BUCKET` (required), `CT_ARCHIVE_S3_PREFIX`, `CT_ARCHIVE_S3_REGION`
+    - `CT_ARCHIVE_S3_ACCESS_KEY_ID` and `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`: credentials (anonymous without them; listing usually needs them)
+    - `CT_ARCHIVE_S3_PATH_STYLE` (default `true`), `CT_ARCHIVE_S3_MAX_CONNS` (default `256`), `CT_ARCHIVE_S3_TIMEOUT` (default `10s`)
+    - `CT_ARCHIVE_S3_LOG_PREFIX`: prepended to folder names to form `<log>`; pair it with `CT_ARCHIVE_FOLDER_PATTERN=*` for unprefixed folders
 - `CT_LOGLISTV3_JSON_REFRESH_INTERVAL` (default: `10m`)
   - How often to regenerate `GET /logs.v3.json` from each discovered log’s `000.zip` → `log.v3.json`.
 - `CT_ZIP_CACHE_MAX_OPEN` (default: `256`)
   - Maximum number of simultaneously-open zip parts across all logs (bounded cache for extreme-load performance).
 - `CT_ARCHIVE_REFRESH_INTERVAL` (default: `5m`)
-  - How frequently to refresh the on-disk archive folder/zip-part index (must not run on the request hot path).
+  - How frequently to refresh the archive folder/zip-part index (directory walk or bucket listing) (must not run on the request hot path).
 - `CT_ZIP_INTEGRITY_FAIL_TTL` (default: `5m`)
   - How long to cache a zip part integrity failure before re-testing it. When a required zip part exists but fails basic zip integrity checks (often because a torrent download is still in progress), requests return HTTP `503` until the zip passes integrity checks.
 - `CT_HTTP_READ_HEADER_TIMEOUT` (default: `5s`)

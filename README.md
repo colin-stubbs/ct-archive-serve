@@ -138,12 +138,26 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ARCHIVE_FOLDER_PATTERN`: Pattern for archive folders (default: `ct_*`)
 - `CT_LOGLISTV3_JSON_REFRESH_INTERVAL`: Refresh interval for logs.v3.json (default: `10m`)
 - `CT_ARCHIVE_REFRESH_INTERVAL`: Archive index refresh interval (default: `5m`)
-- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
-- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: `64`). Limits I/O storms during cold starts.
+- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts, each with an index of its central directory (about 8 MB for a full part) (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
+- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent central directory loads (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
 - `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read.
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
+
+### S3 Backend
+
+With `CT_ARCHIVE_BACKEND=s3` the zip parts are read from an S3 bucket instead of `CT_ARCHIVE_PATH`, as objects `<prefix>/<folder>/NNN.zip`. Each part's central directory index is loaded once (one ranged GET for the tail, a second only if the directory is larger), and each tile is then one ranged GET pinned to the object's ETag. A part replaced in the bucket answers 503 once and is reloaded.
+
+- `CT_ARCHIVE_S3_ENDPOINT`: Endpoint URL; the scheme selects TLS (required)
+- `CT_ARCHIVE_S3_BUCKET`: Bucket (required)
+- `CT_ARCHIVE_S3_PREFIX`: Key prefix of the log folders (default: bucket root)
+- `CT_ARCHIVE_S3_REGION`: Region (optional)
+- `CT_ARCHIVE_S3_ACCESS_KEY_ID`, `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`: Credentials, for example from an env file (`docker run --env-file`). Without them requests are anonymous, which many stores allow for reads but not for listing.
+- `CT_ARCHIVE_S3_PATH_STYLE`: Path-style addressing (default: `true`)
+- `CT_ARCHIVE_S3_MAX_CONNS`: Keep-alive connection pool (default: `256`)
+- `CT_ARCHIVE_S3_TIMEOUT`: Per-request timeout (default: `10s`)
+- `CT_ARCHIVE_S3_LOG_PREFIX`: Prefix added to folder names to form the log names in URLs. Folders are still matched by `CT_ARCHIVE_FOLDER_PATTERN`; set it to `*` when they carry no prefix. For example `CT_ARCHIVE_FOLDER_PATTERN='*'` and `CT_ARCHIVE_S3_LOG_PREFIX=ipng_` serve folder `gouda2025h2/` as `/ipng_gouda2025h2/`.
 
 ### CLI Flags
 

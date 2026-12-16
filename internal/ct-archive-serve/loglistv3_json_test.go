@@ -26,7 +26,7 @@ func TestLogListV3JSONSnapshotBuilder_ExtractLogV3JSON(t *testing.T) {
 		"log.v3.json": []byte(`{"description":"Test Log","log_id":"abc123","key":"def456","mmd":86400,"log_type":"prod","state":{}}`),
 	})
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	cfg := Config{
@@ -65,7 +65,7 @@ func TestLogListV3JSONBuilder_HasIssuers_True(t *testing.T) {
 		"tile/0/x000":   []byte("tile data"),
 	})
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	cfg := Config{
@@ -99,7 +99,7 @@ func TestLogListV3JSONBuilder_HasIssuers_False(t *testing.T) {
 		// No issuer/ entries
 	})
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	cfg := Config{
@@ -170,7 +170,7 @@ func TestLogListV3JSONBuilder_RefreshFailure_503(t *testing.T) {
 	t.Parallel()
 
 	// Test that when refresh fails (e.g., archive index is nil), we get 503 behavior
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	cfg := Config{
@@ -219,7 +219,7 @@ func TestLogListV3JSONBuilder_LogListV3Validation(t *testing.T) {
 		"log.v3.json": []byte(`{"description":"Test Log","log_id":"dGVzdF9sb2dfaWRfMzJfYnl0ZXNfbG9uZyEh","key":"dGVzdF9rZXlfMzJfYnl0ZXNfbG9uZ19kYXRhISE=","mmd":86400,"log_type":"prod","state":{}}`),
 	})
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	cfg := Config{

@@ -14,7 +14,7 @@ For all endpoints:
 
 - Missing content returns `404`.
 - Invalid paths (including traversal attempts) return `404`.
-- If a required zip part exists but fails basic zip integrity checks (e.g., still downloading), return `503` (temporarily unavailable) per `spec.md` `FR-013`.
+- If a required zip part exists but fails basic zip integrity checks (e.g., still downloading), or cannot be read from its store (an I/O error, an S3 timeout, a replaced S3 object), return `503` (temporarily unavailable) per `spec.md` `FR-013` and `FR-014`.
 - Allowed methods are `GET` and `HEAD`. Other methods to a supported route return `405` with `Allow: GET, HEAD` (see `spec.md` `FR-002a`).
 
 ### Prometheus metrics

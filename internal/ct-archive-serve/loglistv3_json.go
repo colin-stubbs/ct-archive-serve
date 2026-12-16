@@ -1,16 +1,13 @@
 package ctarchiveserve
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,9 +54,9 @@ type LogListV3JSONTiledLog struct {
 	LogName        string                 `json:"-"` // Internal: log name for URL construction
 }
 
-// zipFileCacheEntry stores cached data for a zip file along with its modification time.
+// zipFileCacheEntry stores cached data for a zip part along with its version.
 type zipFileCacheEntry struct {
-	mtime      time.Time
+	version    string
 	logV3Entry *LogV3Entry
 	hasIssuers bool
 }
@@ -115,75 +112,44 @@ func (b *LogListV3JSONBuilder) GetSnapshot() *LogListV3JSONSnapshot {
 	return snap
 }
 
-// extractLogV3JSONAndCheckIssuers opens a zip part once and performs both operations:
-// extracts/parses log.v3.json and checks for issuer/ entries. This avoids opening
-// the same ZIP file twice, which is expensive for large ZIPs with many entries.
-// It uses mtime-based caching to avoid re-reading unchanged zip files.
+// extractLogV3JSONAndCheckIssuers reads log.v3.json from a zip part and reports
+// whether the part has issuer/ entries. The issuer check uses the part index,
+// with no extra I/O. Results are cached by part version (size and mtime for
+// local files), so an unchanged part is not read again.
 func (b *LogListV3JSONBuilder) extractLogV3JSONAndCheckIssuers(zipPath string) (*LogV3Entry, bool, error) {
-	// Check mtime to see if we can use cached data
-	stat, err := os.Stat(zipPath)
+	if b.zipReader == nil {
+		return nil, false, errors.New("zip reader not initialized")
+	}
+	ctx := context.Background()
+	version, hasIssuers, err := b.zipReader.PartInfo(ctx, zipPath, "issuer/")
 	if err != nil {
-		return nil, false, fmt.Errorf("stat zip: %w", err)
+		return nil, false, fmt.Errorf("read zip index: %w", err)
 	}
 
 	// Check cache (protected by refreshMu, which is held by caller)
 	if cached, ok := b.zipCache[zipPath]; ok {
-		if cached.mtime.Equal(stat.ModTime()) {
-			// mtime matches, use cached data
+		if cached.version == version {
 			if b.logger != nil {
-				b.logger.Debug("Using cached log.v3.json data (mtime unchanged)", "zip_path", zipPath)
+				b.logger.Debug("Using cached log.v3.json data (part unchanged)", "zip_path", zipPath)
 			}
 			// Return a copy of the cached entry to avoid sharing mutable state
 			entryCopy := *cached.logV3Entry
 			return &entryCopy, cached.hasIssuers, nil
 		}
-		// mtime changed, remove from cache and re-read
 		if b.logger != nil {
-			b.logger.Debug("Zip file mtime changed, re-reading", "zip_path", zipPath, "old_mtime", cached.mtime, "new_mtime", stat.ModTime())
+			b.logger.Debug("Zip part changed, re-reading", "zip_path", zipPath, "old_version", cached.version, "new_version", version)
 		}
 		delete(b.zipCache, zipPath)
 	}
 
-	// Read from zip file
 	if b.logger != nil {
-		b.logger.Debug("Opening zip file for log.v3.json extraction and issuer check", "zip_path", zipPath)
+		b.logger.Debug("Reading log.v3.json from zip", "zip_path", zipPath, "has_issuers", hasIssuers)
 	}
-	r, err := zip.OpenReader(zipPath)
+	rc, err := b.zipReader.OpenEntry(ctx, zipPath, "log.v3.json")
 	if err != nil {
-		return nil, false, fmt.Errorf("open zip: %w", err)
-	}
-	defer func() { _ = r.Close() }()
-
-	if b.logger != nil {
-		b.logger.Debug("Scanning zip entries", "zip_path", zipPath, "entry_count", len(r.File))
-	}
-
-	var logV3File *zip.File
-	hasIssuers := false
-	issuerLogged := false
-
-	for _, f := range r.File {
-		if f.Name == "log.v3.json" {
-			logV3File = f
-		} else if strings.HasPrefix(f.Name, "issuer/") {
-			hasIssuers = true
-			// Only log the first issuer entry found to reduce verbosity
-			if b.logger != nil && !issuerLogged {
-				b.logger.Debug("Found issuer entry", "zip_path", zipPath, "entry", f.Name)
-				issuerLogged = true
-			}
+		if errors.Is(err, ErrNotFound) {
+			return nil, hasIssuers, errors.New("log.v3.json not found in zip")
 		}
-	}
-
-	if logV3File == nil {
-		return nil, hasIssuers, errors.New("log.v3.json not found in zip")
-	}
-
-	if b.logger != nil {
-		b.logger.Debug("Reading log.v3.json from zip", "zip_path", zipPath)
-	}
-	rc, err := logV3File.Open()
-	if err != nil {
 		return nil, hasIssuers, fmt.Errorf("open log.v3.json: %w", err)
 	}
 	defer func() { _ = rc.Close() }()
@@ -200,16 +166,13 @@ func (b *LogListV3JSONBuilder) extractLogV3JSONAndCheckIssuers(zipPath string) (
 
 	// Cache the result
 	b.zipCache[zipPath] = zipFileCacheEntry{
-		mtime:      stat.ModTime(),
+		version:    version,
 		logV3Entry: &entry,
 		hasIssuers: hasIssuers,
 	}
 
 	if b.logger != nil {
 		b.logger.Debug("Successfully extracted and parsed log.v3.json", "zip_path", zipPath)
-		if !hasIssuers {
-			b.logger.Debug("No issuer entries found", "zip_path", zipPath)
-		}
 	}
 	return &entry, hasIssuers, nil
 }
