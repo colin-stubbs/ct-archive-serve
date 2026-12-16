@@ -67,7 +67,7 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 
 	// Test /logs.v3.json
 	t.Run("logs.v3.json", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/logs.v3.json", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/logs.v3.json", nil)
 		req.Host = "example.com"
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
@@ -102,7 +102,7 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 
 	// Test /<log>/checkpoint
 	t.Run("checkpoint", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test_log/checkpoint", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/checkpoint", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -116,7 +116,7 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 
 	// Test /<log>/log.v3.json
 	t.Run("log.v3.json", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test_log/log.v3.json", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/log.v3.json", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -130,7 +130,7 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 
 	// Test /<log>/tile/<L>/<N>
 	t.Run("hash_tile", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test_log/tile/0/x000", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/tile/0/x000", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -144,21 +144,25 @@ func TestCompatibility_SmokeTest(t *testing.T) {
 
 	// Test /<log>/tile/data/<N>
 	t.Run("data_tile", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test_log/tile/data/x000", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/tile/data/x000", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
 		if w.Code != http.StatusOK {
 			t.Errorf("GET /test_log/tile/data/x000 status = %d, want %d", w.Code, http.StatusOK)
 		}
-		if body := w.Body.String(); body != "data tile" {
+		// Data tiles are sent gzip-encoded (static-ct-api: clients MUST support it).
+		if ce := w.Header().Get("Content-Encoding"); ce != "gzip" {
+			t.Fatalf("Content-Encoding = %q, want %q", ce, "gzip")
+		}
+		if body := string(gunzip(t, w.Body.Bytes())); body != "data tile" {
 			t.Errorf("body = %q, want %q", body, "data tile")
 		}
 	})
 
 	// Test /<log>/issuer/<fingerprint>
 	t.Run("issuer", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test_log/issuer/abc123def", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test_log/issuer/abc123def", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 

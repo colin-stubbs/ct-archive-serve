@@ -26,6 +26,12 @@ type Config struct {
 	ZipIntegrityFailTTL        time.Duration
 	EntryContentCacheMaxBytes  int64
 
+	// DisableDataTileGzip turns off serving Deflate-stored data tiles as
+	// Content-Encoding: gzip; they are then inflated and sent uncompressed.
+	// Set from CT_DATA_TILE_GZIP=false. The zero value keeps gzip on, which is
+	// the default.
+	DisableDataTileGzip bool
+
 	HTTPReadHeaderTimeout time.Duration
 	HTTPIdleTimeout       time.Duration
 	HTTPMaxHeaderBytes    int
@@ -154,6 +160,14 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 			return Config{}, errors.New("CT_ENTRY_CACHE_MAX_BYTES: must be >= 0 (0 disables)")
 		}
 		cfg.EntryContentCacheMaxBytes = n
+	}
+
+	if v, ok := lookup("CT_DATA_TILE_GZIP"); ok && v != "" {
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return Config{}, fmt.Errorf("CT_DATA_TILE_GZIP: %w", err)
+		}
+		cfg.DisableDataTileGzip = !b
 	}
 
 	if v, ok := lookup("CT_ZIP_INTEGRITY_FAIL_TTL"); ok && v != "" {

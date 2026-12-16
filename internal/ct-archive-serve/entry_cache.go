@@ -103,29 +103,28 @@ func (c *EntryContentCache) Get(zipPath, entryName string) ([]byte, bool) {
 	key := compositeKey(zipPath, entryName)
 	shard := c.shardFor(key)
 
-	shard.mu.RLock()
+	// Look up, promote and read the entry under one write lock. Put can
+	// replace item.data in place, and eviction can remove elem from the
+	// list, so neither may happen between the lookup and the read.
+	shard.mu.Lock()
 	elem, ok := shard.items[key]
 	if !ok {
-		shard.mu.RUnlock()
+		shard.mu.Unlock()
 		if c.metrics != nil {
 			c.metrics.IncEntryCacheMisses()
 		}
 		return nil, false
 	}
-	shard.mu.RUnlock()
-
-	// Promote to front under shard write lock.
-	shard.mu.Lock()
 	shard.lru.MoveToFront(elem)
-	shard.mu.Unlock()
-
 	item, _ := elem.Value.(*entryCacheItem) //nolint:errcheck // internal invariant: LRU list only contains *entryCacheItem
+	data := item.data
+	shard.mu.Unlock()
 
 	if c.metrics != nil {
 		c.metrics.IncEntryCacheHits()
 	}
 
-	return item.data, true
+	return data, true
 }
 
 // Put stores the decompressed content for the given zip entry.
