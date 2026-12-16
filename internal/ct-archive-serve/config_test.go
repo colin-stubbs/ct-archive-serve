@@ -201,7 +201,7 @@ func TestParseConfig_S3Backend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseConfigFromMap() error = %v", err)
 	}
-	want := S3Config{Endpoint: "http://weed0.example.net:8333", Bucket: "ctlog-ro", PathStyle: true, MaxConns: 256, Timeout: 30 * time.Second}
+	want := S3Config{Endpoint: "http://weed0.example.net:8333", Bucket: "ctlog-ro", PathStyle: true, MaxConns: 256, Timeout: 30 * time.Second, MaxRetries: 3, ListTimeout: 5 * time.Minute}
 	if cfg.ArchiveBackend != "s3" || cfg.S3 != want || cfg.LogNamePrefix != "ipng_" {
 		t.Errorf("cfg = backend %q, S3 %+v, LogNamePrefix %q", cfg.ArchiveBackend, cfg.S3, cfg.LogNamePrefix)
 	}
@@ -235,6 +235,8 @@ func TestParseConfig_S3Backend(t *testing.T) {
 		"bad path style":   with("CT_ARCHIVE_S3_PATH_STYLE", "maybe"),
 		"bad max conns":    with("CT_ARCHIVE_S3_MAX_CONNS", "0"),
 		"bad timeout":      with("CT_ARCHIVE_S3_TIMEOUT", "-1s"),
+		"bad max retries":  with("CT_ARCHIVE_S3_MAX_RETRIES", "0"),
+		"bad list timeout": with("CT_ARCHIVE_S3_LIST_TIMEOUT", "soon"),
 	} {
 		if _, err := parseConfigFromMap(env); err == nil {
 			t.Errorf("%s: parseConfigFromMap() error = nil, want an error", name)

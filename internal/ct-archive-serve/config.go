@@ -60,6 +60,12 @@ type S3Config struct {
 	PathStyle bool
 	MaxConns  int
 	Timeout   time.Duration
+	// MaxRetries is the most attempts per request, including the first
+	// (CT_ARCHIVE_S3_MAX_RETRIES). 1 disables retries.
+	MaxRetries int
+	// ListTimeout bounds one full listing of the bucket, all pages
+	// (CT_ARCHIVE_S3_LIST_TIMEOUT).
+	ListTimeout time.Duration
 }
 
 // Secret is a string that is redacted when formatted or logged, so a config
@@ -120,7 +126,7 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 		ZipIntegrityFailTTL:        5 * time.Minute,
 		EntryContentCacheMaxBytes:  256 * 1024 * 1024, // 256 MiB default
 		ArchiveBackend:             "local",
-		S3:                         S3Config{PathStyle: true, MaxConns: 256, Timeout: 10 * time.Second},
+		S3:                         S3Config{PathStyle: true, MaxConns: 256, Timeout: 10 * time.Second, MaxRetries: 3, ListTimeout: 5 * time.Minute},
 		HTTPReadHeaderTimeout:      5 * time.Second,
 		HTTPIdleTimeout:            60 * time.Second,
 		HTTPMaxHeaderBytes:         8192,
@@ -344,6 +350,20 @@ func parseS3Config(lookup envLookup, cfg *Config) error {
 			return fmt.Errorf("CT_ARCHIVE_S3_TIMEOUT: must be a duration > 0, got %q", v)
 		}
 		cfg.S3.Timeout = d
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_MAX_RETRIES"); ok && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_MAX_RETRIES: must be an integer > 0, got %q", v)
+		}
+		cfg.S3.MaxRetries = n
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_LIST_TIMEOUT"); ok && v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_LIST_TIMEOUT: must be a duration > 0, got %q", v)
+		}
+		cfg.S3.ListTimeout = d
 	}
 	return nil
 }

@@ -156,7 +156,9 @@ With `CT_ARCHIVE_BACKEND=s3` the zip parts are read from an S3 bucket instead of
 - `CT_ARCHIVE_S3_ACCESS_KEY_ID`, `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`: Credentials, for example from an env file (`docker run --env-file`). Without them requests are anonymous, which many stores allow for reads but not for listing.
 - `CT_ARCHIVE_S3_PATH_STYLE`: Path-style addressing (default: `true`)
 - `CT_ARCHIVE_S3_MAX_CONNS`: Keep-alive connection pool (default: `256`)
-- `CT_ARCHIVE_S3_TIMEOUT`: Per-request timeout (default: `10s`)
+- `CT_ARCHIVE_S3_TIMEOUT`: Per-request timeout, retries included (default: `10s`)
+- `CT_ARCHIVE_S3_MAX_RETRIES`: Attempts per request, including the first, with exponential backoff; `1` disables retries (default: `3`)
+- `CT_ARCHIVE_S3_LIST_TIMEOUT`: Timeout for one full listing of the bucket, all pages, at startup and on each archive refresh (default: `5m`). A listing that fails keeps the previous archive index; at startup it fails startup.
 - `CT_ARCHIVE_S3_LOG_PREFIX`: Prefix added to folder names to form the log names in URLs. Folders are still matched by `CT_ARCHIVE_FOLDER_PATTERN`; set it to `*` when they carry no prefix. For example `CT_ARCHIVE_FOLDER_PATTERN='*'` and `CT_ARCHIVE_S3_LOG_PREFIX=ipng_` serve folder `gouda2025h2/` as `/ipng_gouda2025h2/`.
 
 ### CLI Flags

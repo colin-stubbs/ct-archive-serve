@@ -35,6 +35,12 @@ type S3Options struct {
 	MaxConns int
 	// Timeout bounds each request, including reading its response body.
 	Timeout time.Duration
+	// MaxRetries is the most attempts per request, including the first;
+	// 1 disables retries and 0 means 3. Retries stay within Timeout.
+	MaxRetries int
+	// ListTimeout bounds one ListFolders call, across all its pages. 0
+	// means 5 minutes.
+	ListTimeout time.Duration
 	// Metrics, if not nil, receives a count and duration per request, and
 	// the bytes read.
 	Metrics *Metrics
@@ -44,16 +50,18 @@ type S3Options struct {
 // requests are anonymous.
 func NewS3StoreFromConfig(cfg S3Config, metrics *Metrics) (*S3Store, error) {
 	opts := S3Options{
-		Endpoint:  cfg.Endpoint,
-		Bucket:    cfg.Bucket,
-		Prefix:    cfg.Prefix,
-		Region:    cfg.Region,
-		PathStyle: cfg.PathStyle,
-		MaxConns:  cfg.MaxConns,
-		Timeout:   cfg.Timeout,
-		AccessKey: cfg.AccessKey,
-		SecretKey: string(cfg.SecretKey),
-		Metrics:   metrics,
+		Endpoint:    cfg.Endpoint,
+		Bucket:      cfg.Bucket,
+		Prefix:      cfg.Prefix,
+		Region:      cfg.Region,
+		PathStyle:   cfg.PathStyle,
+		MaxConns:    cfg.MaxConns,
+		Timeout:     cfg.Timeout,
+		AccessKey:   cfg.AccessKey,
+		MaxRetries:  cfg.MaxRetries,
+		ListTimeout: cfg.ListTimeout,
+		SecretKey:   string(cfg.SecretKey),
+		Metrics:     metrics,
 	}
 	return NewS3Store(opts)
 }
@@ -86,6 +94,12 @@ func NewS3Store(opts S3Options) (*S3Store, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 10 * time.Second
 	}
+	if opts.MaxRetries <= 0 {
+		opts.MaxRetries = 3
+	}
+	if opts.ListTimeout <= 0 {
+		opts.ListTimeout = 5 * time.Minute
+	}
 
 	secure := u.Scheme == "https"
 	transport, err := minio.DefaultTransport(secure)
@@ -109,6 +123,7 @@ func NewS3Store(opts S3Options) (*S3Store, error) {
 		Transport:    transport,
 		Region:       opts.Region,
 		BucketLookup: lookup,
+		MaxRetries:   opts.MaxRetries,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("s3 client: %w", err)
@@ -135,8 +150,12 @@ func (s *S3Store) Open(ctx context.Context, key string) (Part, error) {
 	return &s3Part{s: s, key: key, size: info.Size, etag: info.ETag}, nil
 }
 
-// ListFolders lists <prefix>/<folder>/NNN.zip objects and groups them by folder.
+// ListFolders lists <prefix>/<folder>/NNN.zip objects and groups them by
+// folder. The whole listing, every page, must finish within ListTimeout; a
+// listing that fails part way returns an error, never a partial result.
 func (s *S3Store) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.opts.ListTimeout)
+	defer cancel()
 	base := ""
 	if s.opts.Prefix != "" {
 		base = s.opts.Prefix + "/"
