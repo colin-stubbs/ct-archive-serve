@@ -1,3 +1,10 @@
+* 2026-12-16 - Bring the documentation up to date with the S3 backend and gzip passthrough
+
+- README: new "Compression: zip, Deflate and gzip" section (how parts store tiles, when data tiles are sent as gzip, `CT_DATA_TILE_GZIP`, no `Accept-Encoding` negotiation, `Content-Length` and `HEAD`, caching, and that gzip passthrough leaves the CRC-32 check to the client); table of contents and code structure updated
+- spec.md: `CT_ARCHIVE_S3_MAX_RETRIES` and `CT_ARCHIVE_S3_LIST_TIMEOUT` in FR-014, with S3 error and failed-listing behaviour; the CRC-32 rules in NFR-004a; `compose-test.yml` in NFR-014; the Garage end-to-end tests in SC-007. contracts/http.md: data tile `Content-Length`, `HEAD`, no `Vary`, CRC-32 checking
+- plan.md and research.md describe the PartStore, PartIndex and PartCache design instead of `archive/zip`, ZipIntegrityCache and ZipPartCache; quickstart.md has the right `CT_ZIP_CACHE_MAX_OPEN` default (2048) and the missing cache, gzip and S3 settings; the internal README maps the gzip and decompressed paths to the code
+- compose.yml, compose-all.yml and systemd/ct-archive-serve.container: commented S3 backend examples
+
 * 2026-12-16 - Add compose-test.yml to try the S3 backend against Garage
 
 - `compose-test.yml`: Garage S3 server, a `garage-init` container (garage CLI and curl, `tests/extended/Dockerfile.garage-init`) that configures it and uploads archive parts with SigV4, and `ct-archive-serve` on the S3 backend. Uploads the committed sample part (`tests/extended/sample-archive`) or any archive directory given in `CT_TEST_ARCHIVE_DIR`; re-running the init is safe

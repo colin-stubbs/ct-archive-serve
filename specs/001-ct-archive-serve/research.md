@@ -22,20 +22,24 @@ The archiver splits a log into subtree zip files. Each zip contains one level-2 
 - use zip metadata to locate the entry,
 - read/decompress only the bytes for the requested entry (plus required metadata).
 
-In Go, the standard-library `archive/zip` package is designed for this pattern:
+Go's standard-library `archive/zip` supports this pattern (`zip.OpenReader`/`zip.NewReader` over an `io.ReaderAt` map entry names to offsets through the central directory, and `(*zip.File).Open()` decompresses one entry). The first implementation used it.
 
-- `zip.OpenReader(path)` opens the file and uses `io.ReaderAt` internally.
-- The reader uses the zip central directory at the end of the file to map entry names → offsets.
-- `(*zip.File).Open()` seeks to the entry data offset and streams decompression for that entry only.
+The current implementation parses the central directory itself into a compact `PartIndex` instead (`part_index.go`), because:
+
+- `archive/zip` does not expose each entry's local header offset, which is needed to read an entry's local header and data in **one** request when the part is an S3 object (`spec.md` `FR-014`), rather than several small reads.
+- Its per-entry `*zip.File` costs several hundred bytes; a full part has about 132k entries, so `PartIndex` (about 60 B per entry) cuts index memory several times over.
+- Serving a Deflate data tile as gzip (`spec.md` `NFR-004a`) needs the raw stored bytes, the CRC-32 and the sizes, which the index has directly.
+
+`PartIndex` is tested against `archive/zip` on the same archives (an oracle test) and fuzzed. Deflate entries are inflated with `compress/flate` and checked against the central directory's size and CRC-32; data tiles sent as gzip are not inflated, and their CRC-32 is checked by the client's gzip decoder.
 
 ## Zip integrity verification during torrent downloads
 
 Because archive zip parts may be **present but incomplete** while a torrent client is still downloading, `ct-archive-serve` treats zip integrity as a structural validity problem (not content verification):
 
-- Open the zip with `zip.OpenReader(path)` to parse the end-of-central-directory record and the central directory.
-- Then iterate `r.File` and call `Open()` + immediately `Close()` each file to force validation of each local file header and offset metadata **without reading the entry payload**.
+- Loading the part's `PartIndex` parses the end-of-central-directory record (and ZIP64 records) and every central directory header; any inconsistency fails the part.
+- Each entry's local file header is checked against the index when the entry is read, which also catches a part replaced or truncated after its index was loaded.
 
-This approach is fast relative to full extraction/decompression, and it detects truncated/cut-off zips reliably. Results are cached per `spec.md` `FR-013` (passed set kept for process lifetime; failed set expires after `CT_ZIP_INTEGRITY_FAIL_TTL` so the server can retry once a download completes).
+This is fast relative to full extraction/decompression, and it detects truncated/cut-off zips reliably, because the central directory is written last. A part that fails is remembered for `CT_ZIP_INTEGRITY_FAIL_TTL` per `spec.md` `FR-013` so the server retries once a download completes. Errors reading from the store (I/O, S3 timeouts) are not integrity failures: they answer `503` for that request only.
 
 ## Zip selection for tile requests
 

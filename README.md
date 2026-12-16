@@ -15,11 +15,14 @@
 - [Installation & Running](#installation--running)
   - [Docker](#docker)
   - [Docker Compose / Podman Compose](#docker-compose--podman-compose)
+  - [Trying the S3 backend](#trying-the-s3-backend)
   - [Systemd Quadlets](#systemd-quadlets)
 - [Configuration](#configuration)
   - [Environment Variables](#environment-variables)
+  - [S3 Backend](#s3-backend)
   - [CLI Flags](#cli-flags)
 - [API Reference](#api-reference)
+  - [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip)
 - [Usage Examples](#usage-examples)
 - [Development](#development)
 - [Security](#security)
@@ -156,7 +159,7 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent central directory loads (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
-- `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read.
+- `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read. See [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip).
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
 
 ### S3 Backend
@@ -202,11 +205,29 @@ All endpoints support both `GET` and `HEAD` methods. Other methods return `405 M
   - Checkpoint: `text/plain; charset=utf-8`
   - Tiles: `application/octet-stream`
   - Issuers: `application/pkix-cert`
-- **Compression**: Data tiles stored with Deflate in the zip (as `photocamera-archiver` writes them) are sent with `Content-Encoding: gzip`. The server frames the stored DEFLATE stream as gzip and does not decompress or recompress anything. This does not depend on `Accept-Encoding`, because static-ct-api requires clients to accept gzip on data tiles. Other assets are sent uncompressed.
+- **Compression**: Deflate-stored data tiles are sent with `Content-Encoding: gzip` (unless `CT_DATA_TILE_GZIP=false`); everything else is sent uncompressed. See [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip).
 - **Caching**: All archive content responses include `Cache-Control: public, max-age=31536000, immutable` since archive tiles, issuers, and checkpoints are content-addressed and never change.
 - **Error Responses**:
   - `404 Not Found`: Invalid path, missing entry, or traversal attempt
   - `503 Service Unavailable`: Zip part temporarily unavailable (integrity check failed) or logs.v3.json refresh failed
+
+### Compression: zip, Deflate and gzip
+
+**How the archives store tiles.** Each `NNN.zip` part holds one file per asset (`checkpoint`, `log.v3.json`, `issuer/<fingerprint>`, `tile/<L>/<N>`, `tile/data/<N>`, ...). Each zip entry is either *Stored* (no compression) or *Deflate*-compressed, and the zip's central directory records, per entry, its method, compressed and uncompressed sizes and the CRC-32 of the uncompressed bytes. `photocamera-archiver` stores data tiles with Deflate, because they compress well (CT entries repeat a lot of structure), and hash tiles, checkpoints, `log.v3.json` and issuers as Stored. The server handles either method for any asset; only encrypted entries and other methods are refused (`503`).
+
+**Data tiles (`/<log>/tile/data/...`, full and partial), `CT_DATA_TILE_GZIP=true` (default):**
+
+- A Deflate entry is sent **as stored**: the server wraps the entry's DEFLATE bytes in a gzip member (RFC 1952: a fixed 10-byte header, the stored bytes, and an 8-byte trailer with the CRC-32 and uncompressed size taken from the central directory) and sends it with `Content-Encoding: gzip`. A gzip member is a DEFLATE stream plus that framing, so nothing is inflated or recompressed: serving a tile costs about 13 µs of CPU instead of about 1.2 ms to inflate a 350 KB tile, and the bytes on the wire are the compressed size plus 18.
+- `Accept-Encoding` is **not** consulted, and no `Vary` header is sent: the response is the same for every client. [static-ct-api](https://c2sp.org/static-ct-api) requires clients to accept `Content-Encoding: gzip` on data tiles, and HTTP clients that ask for gzip (as Go's and curl's `--compressed` do) decode it transparently. A client that sends no `Accept-Encoding` still gets gzip.
+- A Stored data tile is sent as its plain bytes, with no `Content-Encoding`.
+- `Content-Length` is always set: the gzip size (stored size + 18) or the plain size. `HEAD` returns the same headers from the zip index without reading the entry.
+- With the entry cache on (`CT_ENTRY_CACHE_MAX_BYTES` > 0) the gzip-framed bytes are what is cached, about 1.8x smaller than decompressed tiles; with it off the tile is streamed from the part (one ranged read on S3).
+
+**Data tiles with `CT_DATA_TILE_GZIP=false`:** every data tile is inflated, checked, and sent as plain bytes with no `Content-Encoding` and an exact `Content-Length`, as before gzip passthrough existed. Use it for clients that cannot handle gzip, at the cost of the CPU to inflate each tile (and cache entries about 1.8x larger).
+
+**All other assets** (hash tiles, checkpoint, `log.v3.json`, issuers) are always sent as plain bytes with no `Content-Encoding`, inflated first if an archive happens to store them with Deflate.
+
+**Integrity checks.** Whenever the server decompresses an entry (other assets, Stored data tiles, and every data tile with `CT_DATA_TILE_GZIP=false`), it checks the size and CRC-32 against the central directory before serving or caching it, and answers `503` if they differ. With gzip passthrough it does **not** inflate the data tile, so it cannot check its CRC-32: a corrupt Deflate data tile is served (and cached) as-is. The check moves to the client: the gzip trailer carries the CRC-32 and size from the central directory, so a client's gzip decoder rejects a corrupt tile (Go's `compress/gzip` returns `gzip: invalid checksum`). The server still checks each entry's local file header against the central directory, so a part that was replaced or truncated is detected and reloaded. If your archives may be corrupt (for example torrent downloads not yet verified), or your clients do not verify gzip checksums, set `CT_DATA_TILE_GZIP=false`.
 
 ## Usage Examples
 
@@ -303,7 +324,10 @@ This repo uses `.specify/` + `specs/<feature>/` for spec-driven development.
 
 ```
 cmd/ct-archive-serve/        # CLI entrypoint
-internal/ct-archive-serve/   # Core implementation
+internal/ct-archive-serve/   # Core implementation (HTTP server, zip part index and cache, local and S3 part stores)
+tests/extended/              # End-to-end tests (make test-extended): Garage init, sample archive, HTTP tests
+specs/001-ct-archive-serve/  # Specification, plan and HTTP contract
+compose*.yml, systemd/       # Container and quadlet examples
 ```
 
 **Go Version**: Target runtime **Go 1.27.5+**

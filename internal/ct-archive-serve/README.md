@@ -36,6 +36,16 @@ All routes support `GET` and `HEAD` methods. Other methods return `405 Method No
 
 When a zip part exists but its central directory cannot be loaded (e.g., still downloading via torrent), the server returns HTTP `503` (Service Temporarily Unavailable). Parts that fail these checks are remembered for `CT_ZIP_INTEGRITY_FAIL_TTL` (default: 5 minutes) and retried after that, so a part becomes available once it is complete. If an entry's local header no longer matches the index, or an S3 object's ETag changed (the part was replaced), the request gets `503` and the part's index is reloaded on the next request. Errors reading from the store (I/O errors, S3 timeouts) answer `503` for that request only, and keep the part's index.
 
+## Serving Entries: Deflate and gzip
+
+The top-level `README.md` ("Compression: zip, Deflate and gzip") documents the behaviour for operators. In code:
+
+- `part_index.go` parses a part's central directory into a `PartIndex` (offset, sizes, method, CRC-32 per entry); `part_cache.go` keeps indexes of open parts; `part_store.go` (local files) and `s3_store.go` (S3 ranged GETs) read the bytes.
+- `ZipReader.OpenEntryGzip` (data tiles, `CT_DATA_TILE_GZIP=true`): for a Deflate entry it reads the local header and stored bytes (`readRaw`, or `streamGzip` when there is no entry cache) and frames them as a gzip member: `gzipHeader`, the stored DEFLATE bytes, then the CRC-32 and size from the index. It does not inflate, so it does not check the CRC-32; the client's gzip decoder does. Stored entries fall back to the decompressed path. Gzip-framed bytes are cached under `entryName + gzipCacheKeySuffix`, apart from decompressed copies.
+- `ZipReader.OpenEntry` (every other asset, and data tiles with `CT_DATA_TILE_GZIP=false`): `readDecompressed` inflates Deflate entries and checks the size and CRC-32 against the index; a mismatch is `ErrZipTemporarilyUnavailable` (`503`) and drops the part.
+- `StatEntryGzip` and `StatEntry` answer `HEAD` from the index alone. Both paths check the local file header against the index (`checkLocalHeader`).
+- `Server.openDataTile` and `Server.statDataTile` pick the path from `Config.DisableDataTileGzip`. `Accept-Encoding` is never consulted.
+
 ## Logging Policy
 
 - **Non-2xx responses**: Always logged (INFO for 3xx/4xx, WARN for 4xx, ERROR for 5xx)

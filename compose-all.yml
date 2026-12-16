@@ -66,6 +66,26 @@ services:
       #- CT_DATA_TILE_GZIP=true
 
       # ============================================================================
+      # S3 Backend (optional): read zip parts from a bucket instead of
+      # CT_ARCHIVE_PATH, as objects <prefix>/<folder>/NNN.zip. See README.md
+      # "S3 Backend"; compose-test.yml is a working example against Garage.
+      # Prefer an env file (env_file:) for the credentials.
+      # ============================================================================
+      #- CT_ARCHIVE_BACKEND=s3
+      #- CT_ARCHIVE_S3_ENDPOINT=https://s3.example.net
+      #- CT_ARCHIVE_S3_BUCKET=ct-archive
+      #- CT_ARCHIVE_S3_PREFIX=
+      #- CT_ARCHIVE_S3_REGION=
+      #- CT_ARCHIVE_S3_ACCESS_KEY_ID=
+      #- CT_ARCHIVE_S3_SECRET_ACCESS_KEY=
+      #- CT_ARCHIVE_S3_PATH_STYLE=true
+      #- CT_ARCHIVE_S3_MAX_CONNS=256
+      #- CT_ARCHIVE_S3_TIMEOUT=10s
+      #- CT_ARCHIVE_S3_MAX_RETRIES=3
+      #- CT_ARCHIVE_S3_LIST_TIMEOUT=5m
+      #- CT_ARCHIVE_S3_LOG_PREFIX=
+
+      # ============================================================================
       # HTTP Server Configuration
       # ============================================================================
       
