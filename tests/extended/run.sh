@@ -48,6 +48,26 @@ wait_for() { # url, what
 	return 1
 }
 
+# Pull Garage first, falling back to Google's Docker Hub mirror: GitHub's
+# runners have been refused dxflrs/garage by Docker Hub (401) while other
+# images pulled fine.
+RUNTIME="${COMPOSE%% *}"
+GARAGE_IMAGE="${GARAGE_IMAGE:-docker.io/dxflrs/garage:v2.6.0}"
+pulled=""
+for image in "$GARAGE_IMAGE" "mirror.gcr.io/${GARAGE_IMAGE#docker.io/}"; do
+	for attempt in 1 2 3; do
+		if "$RUNTIME" pull -q "$image" >/dev/null; then
+			pulled="$image"
+			break 2
+		fi
+		echo "pull $image failed (attempt $attempt)" >&2
+		sleep $((attempt * 5))
+	done
+done
+[ -n "$pulled" ] || { echo "could not pull $GARAGE_IMAGE" >&2; exit 1; }
+export GARAGE_IMAGE="$pulled"
+echo "==> Using $GARAGE_IMAGE"
+
 echo "==> Building images"
 if [ "${BUILD:-1}" = 0 ]; then
 	compose build garage-init
