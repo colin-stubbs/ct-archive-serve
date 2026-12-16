@@ -61,6 +61,10 @@ services:
       # Format: Go duration (e.g., 5m, 1m, 10m)
       #- CT_ZIP_INTEGRITY_FAIL_TTL=5m
 
+      # Serve Deflate data tiles gzip-encoded straight from the zip (default: true)
+      # Set to false to inflate data tiles and send them uncompressed
+      #- CT_DATA_TILE_GZIP=true
+
       # ============================================================================
       # HTTP Server Configuration
       # ============================================================================

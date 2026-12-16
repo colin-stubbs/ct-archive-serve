@@ -8,6 +8,8 @@
 - Config.DisableDataTileGzip is the opt-out flag, so a zero-value Config keeps gzip on
 - Invalid values fail startup
 - Added config and server tests for the toggle (GET and HEAD, with and without caches), and updated spec.md (NFR-004a), contracts/http.md and the READMEs
+- Added end-to-end gzip tests: real HTTP client round trip, partial tiles, 404s, corrupt entries with gzip on and off, concurrent requests
+- CI: pinned aquasecurity/trivy-action to v0.36.0 by commit SHA (the 0.33.1 tag no longer exists) and switched tests to context-taking requests for the latest golangci-lint noctx check
 
 * 2026-12-14 - Serve data tiles gzip-encoded straight from the zip, and update Go and dependencies
 
