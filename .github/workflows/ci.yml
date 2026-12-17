@@ -25,8 +25,25 @@ jobs:
       - name: Test
         run: go test ./...
 
-      - name: Test (race detector)
-        run: go test -race ./...
+      - name: Test (race detector, coverage)
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage floor
+        # Fails if total statement coverage drops below COVERAGE_MIN percent.
+        env:
+          COVERAGE_MIN: "85"
+        run: |
+          go tool cover -func=coverage.out | tail -n 1
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $NF); print $NF}')
+          awk -v t="$total" -v min="$COVERAGE_MIN" 'BEGIN { if (t + 0 < min + 0) { printf "coverage %.1f%% is below the %s%% floor\n", t, min; exit 1 } }'
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 30
 
       - name: Lint
         uses: golangci/golangci-lint-action@v7

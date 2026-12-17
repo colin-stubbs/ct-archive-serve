@@ -290,18 +290,20 @@ func (m *Metrics) IncEntryCacheEvictions() {
 	m.entryCacheEvictions.Inc()
 }
 
-func (m *Metrics) SetEntryCacheBytes(n int64) {
+// AddEntryCacheBytes adjusts the bytes held by the entry content cache.
+func (m *Metrics) AddEntryCacheBytes(delta int64) {
 	if m == nil {
 		return
 	}
-	m.entryCacheBytes.Set(float64(n))
+	m.entryCacheBytes.Add(float64(delta))
 }
 
-func (m *Metrics) SetEntryCacheItems(n int) {
+// AddEntryCacheItems adjusts the number of entries held by the entry content cache.
+func (m *Metrics) AddEntryCacheItems(delta int64) {
 	if m == nil {
 		return
 	}
-	m.entryCacheItems.Set(float64(n))
+	m.entryCacheItems.Add(float64(delta))
 }
 // Part index and S3 metrics.
 
