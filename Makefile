@@ -1,4 +1,4 @@
-.PHONY: help test lint security build-ct-archive-serve build-container build-container-multi build clean
+.PHONY: help test test-extended lint security build-ct-archive-serve build-container build-container-multi build clean
 
 # Configuration for local builds
 IMAGE_NAME ?= colin-stubbs/ct-archive-serve
@@ -12,6 +12,7 @@ BIN_DIR ?= bin
 help:
 	@echo "Targets:"
 	@echo "  test                  Run unit tests"
+	@echo "  test-extended         Run end-to-end tests: ct-archive-serve containers on a Garage S3 backend (needs docker compose)"
 	@echo "  lint                  Run golangci-lint"
 	@echo "  security              Run govulncheck and trivy (if installed)"
 	@echo "  build                 Build ct-archive-serve binary"
@@ -24,10 +25,6 @@ clean:
 	rm -fv ./ct-archive-serve
 	rm -fv ./bin/ct-archive-serve
 	@echo "✅ Build artifacts cleaned up"
-	@echo "🧹 Cleaning up qBittorrent config and feed content..."
-	find qbittorrent/ -type f ! -name .gitkeep ! -name qBittorrent.conf ! -name feeds.json ! -name download_rules.json -exec rm -fv {} \;
-	@echo "✅ qBittorrent config and feed content cleaned up"
-	@echo "✅ Cleanup completed"
 
 test:
 	go test -v ./... 1>test.log 2>&1
@@ -36,6 +33,12 @@ test:
 force-test:
 	go test -v -count=1 ./... 1>test.log 2>&1
 	cat test.log
+
+# End-to-end tests against real containers: Garage (S3) holding a sample
+# archive part, and ct-archive-serve on the S3 backend with gzip data tiles on
+# and off. See tests/extended/run.sh (KEEP=1 leaves the containers running).
+test-extended:
+	tests/extended/run.sh
 
 lint:
 	golangci-lint run ./...
@@ -46,7 +49,7 @@ security: security-trivy security-govulncheck
 security-trivy:
 	@echo "Running trivy security scan..."
 	@if command -v trivy >/dev/null 2>&1; then \
-		trivy fs --scanners vuln,misconfig,secret --skip-dirs docs/ .; \
+		trivy fs --scanners vuln,misconfig,secret .; \
 	else \
 		echo "trivy not found.;" \
 		exit 1; \
@@ -69,17 +72,16 @@ quality: lint security
 install-tools:
 	@echo "🔧 Installing development tools..."
 	@if command -v brew >/dev/null 2>&1; then \
-		brew install hadolint trivy golangci-lint semgrep govulncheck; \
+		brew install hadolint trivy golangci-lint govulncheck; \
 	elif command -v apt-get >/dev/null 2>&1; then \
-		sudo apt-get update && sudo apt-get install -y hadolint trivy semgrep govulncheck; \
-		curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.10.1 \
+		sudo apt-get update && sudo apt-get install -y hadolint trivy govulncheck; \
+		curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $$(go env GOPATH)/bin v2.10.1; \
 	else \
 		echo "⚠️  Package manager not supported, please install manually:"; \
 		echo "  - golangci-lint: https://github.com/golangci/golangci-lint"; \
 		echo "  - hadolint: https://github.com/hadolint/hadolint"; \
 		echo "  - trivy: https://github.com/aquasecurity/trivy"; \
 		echo "  - govulncheck: https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck"; \
-		echo "  - semgrep: https://semgrep.dev"; \
 	fi
 	@echo "✅ Tools installation completed"
   
@@ -100,7 +102,7 @@ build-container-multi:
 
 push-container-docker-hub:
 	@echo "📤 Pushing to Docker Hub..."
-	docker tag $(IMAGE_NAME):$(TAG) docker.io/$(DOCKER_HUB_IMAGE_NAME):$(TAG)
+	docker tag $(REGISTRY_IMAGE):$(TAG) docker.io/$(DOCKER_HUB_IMAGE_NAME):$(TAG)
 	docker push docker.io/$(DOCKER_HUB_IMAGE_NAME):$(TAG)
 	@echo "✅ Push completed"
 

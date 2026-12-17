@@ -15,11 +15,14 @@
 - [Installation & Running](#installation--running)
   - [Docker](#docker)
   - [Docker Compose / Podman Compose](#docker-compose--podman-compose)
+  - [Trying the S3 backend](#trying-the-s3-backend)
   - [Systemd Quadlets](#systemd-quadlets)
 - [Configuration](#configuration)
   - [Environment Variables](#environment-variables)
+  - [S3 Backend](#s3-backend)
   - [CLI Flags](#cli-flags)
 - [API Reference](#api-reference)
+  - [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip)
 - [Usage Examples](#usage-examples)
 - [Development](#development)
 - [Security](#security)
@@ -89,6 +92,7 @@ docker run --rm -p 80:8080 \
 This repository includes two compose files:
 
 - **`compose.yml`**: Quick-start example for `ct-archive-serve` standalone
+- **`compose-test.yml`**: Manual test of the S3 backend: a throwaway [Garage](https://garagehq.deuxfleurs.fr/) S3 server, an init container that uploads archive parts to it, and `ct-archive-serve` with `CT_ARCHIVE_BACKEND=s3` on `http://127.0.0.1:8080` (see [Trying the S3 backend](#trying-the-s3-backend))
 - **`compose-all.yml`**: Full stack including:
   1. `ct-archive-serve` (HTTP server)
   2. `qBittorrent` (server only, no X) to download CT archives
@@ -122,6 +126,19 @@ podman compose -f ./compose-all.yml up
 
 The `compose-all.yml` includes an optional Prometheus service that automatically scrapes metrics from `ct-archive-serve`. The Prometheus configuration is located in `prometheus/prometheus.yml` and is automatically loaded when the Prometheus container starts.
 
+### Trying the S3 backend
+
+`compose-test.yml` runs `ct-archive-serve` against a local Garage S3 server, with signed requests and a key-prefixed bucket, as an example and for manual testing:
+
+```bash
+docker compose -f compose-test.yml up --build
+curl -sI http://127.0.0.1:8080/extended_sample/tile/data/000   # Content-Encoding: gzip
+curl -s http://127.0.0.1:8080/logs.v3.json
+docker compose -f compose-test.yml down -v
+```
+
+By default it uploads a small sample part (`tests/extended/sample-archive`, log `extended_sample`). Set `CT_TEST_ARCHIVE_DIR` to a directory laid out like `CT_ARCHIVE_PATH` (`ct_<log>/000.zip`, ...) to upload and serve your own archive from S3 instead, `CT_DATA_TILE_GZIP=false` to try the opt-out, and `CT_TEST_PORT` / `GARAGE_PORT` to change the host ports. The credentials in the file are fixed test values: do not reuse them. `make test-extended` runs its end-to-end tests against this same stack.
+
 ### Systemd Quadlets
 
 Example systemd quadlets, intended for use with Podman-based containers running as an unprivileged non-root user, are available under the `systemd` folder.
@@ -138,12 +155,28 @@ All configuration is via environment variables. See `internal/ct-archive-serve/R
 - `CT_ARCHIVE_FOLDER_PATTERN`: Pattern for archive folders (default: `ct_*`)
 - `CT_LOGLISTV3_JSON_REFRESH_INTERVAL`: Refresh interval for logs.v3.json (default: `10m`)
 - `CT_ARCHIVE_REFRESH_INTERVAL`: Archive index refresh interval (default: `5m`)
-- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
-- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent zip.OpenReader calls (default: `64`). Limits I/O storms during cold starts.
+- `CT_ZIP_CACHE_MAX_OPEN`: Maximum open zip parts, each with an index of its central directory (about 8 MB for a full part) (default: `2048`). The cache is internally sharded (64 shards) for high-concurrency throughput.
+- `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS`: Maximum concurrent central directory loads (default: `64`). Limits I/O storms during cold starts.
 - `CT_ZIP_INTEGRITY_FAIL_TTL`: TTL for failed zip integrity checks (default: `5m`)
 - `CT_ENTRY_CACHE_MAX_BYTES`: Maximum bytes of entry content to cache in memory (default: `268435456`, 256MiB). Set to `0` to disable. Data tiles are cached as their gzip-encoded bytes and other entries decompressed. Higher values reduce disk reads for frequently accessed tiles.
-- `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read.
+- `CT_DATA_TILE_GZIP`: Serve Deflate-stored data tiles as `Content-Encoding: gzip` straight from the zip, without recompressing (default: `true`). Set to `false` to inflate data tiles and send them uncompressed, which also restores the server-side CRC-32 check on every data tile read. See [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip).
 - `CT_HTTP_*`: HTTP server timeouts and limits (see security section)
+
+### S3 Backend
+
+With `CT_ARCHIVE_BACKEND=s3` the zip parts are read from an S3 bucket instead of `CT_ARCHIVE_PATH`, as objects `<prefix>/<folder>/NNN.zip`. Each part's central directory index is loaded once (one ranged GET for the tail, a second only if the directory is larger), and each tile is then one ranged GET pinned to the object's ETag. A part replaced in the bucket answers 503 once and is reloaded.
+
+- `CT_ARCHIVE_S3_ENDPOINT`: Endpoint URL; the scheme selects TLS (required)
+- `CT_ARCHIVE_S3_BUCKET`: Bucket (required)
+- `CT_ARCHIVE_S3_PREFIX`: Key prefix of the log folders (default: bucket root)
+- `CT_ARCHIVE_S3_REGION`: Region (optional)
+- `CT_ARCHIVE_S3_ACCESS_KEY_ID`, `CT_ARCHIVE_S3_SECRET_ACCESS_KEY`: Credentials, for example from an env file (`docker run --env-file`). Without them requests are anonymous, which many stores allow for reads but not for listing.
+- `CT_ARCHIVE_S3_PATH_STYLE`: Path-style addressing (default: `true`)
+- `CT_ARCHIVE_S3_MAX_CONNS`: Keep-alive connection pool (default: `256`)
+- `CT_ARCHIVE_S3_TIMEOUT`: Per-request timeout, retries included (default: `10s`)
+- `CT_ARCHIVE_S3_MAX_RETRIES`: Attempts per request, including the first, with exponential backoff; `1` disables retries (default: `3`)
+- `CT_ARCHIVE_S3_LIST_TIMEOUT`: Timeout for one full listing of the bucket, all pages, at startup and on each archive refresh (default: `5m`). A listing that fails keeps the previous archive index; at startup it fails startup.
+- `CT_ARCHIVE_S3_LOG_PREFIX`: Prefix added to folder names to form the log names in URLs. Folders are still matched by `CT_ARCHIVE_FOLDER_PATTERN`; set it to `*` when they carry no prefix. For example `CT_ARCHIVE_FOLDER_PATTERN='*'` and `CT_ARCHIVE_S3_LOG_PREFIX=ipng_` serve folder `gouda2025h2/` as `/ipng_gouda2025h2/`.
 
 ### CLI Flags
 
@@ -172,11 +205,29 @@ All endpoints support both `GET` and `HEAD` methods. Other methods return `405 M
   - Checkpoint: `text/plain; charset=utf-8`
   - Tiles: `application/octet-stream`
   - Issuers: `application/pkix-cert`
-- **Compression**: Data tiles stored with Deflate in the zip (as `photocamera-archiver` writes them) are sent with `Content-Encoding: gzip`. The server frames the stored DEFLATE stream as gzip and does not decompress or recompress anything. This does not depend on `Accept-Encoding`, because static-ct-api requires clients to accept gzip on data tiles. Other assets are sent uncompressed.
+- **Compression**: Deflate-stored data tiles are sent with `Content-Encoding: gzip` (unless `CT_DATA_TILE_GZIP=false`); everything else is sent uncompressed. See [Compression: zip, Deflate and gzip](#compression-zip-deflate-and-gzip).
 - **Caching**: All archive content responses include `Cache-Control: public, max-age=31536000, immutable` since archive tiles, issuers, and checkpoints are content-addressed and never change.
 - **Error Responses**:
   - `404 Not Found`: Invalid path, missing entry, or traversal attempt
   - `503 Service Unavailable`: Zip part temporarily unavailable (integrity check failed) or logs.v3.json refresh failed
+
+### Compression: zip, Deflate and gzip
+
+**How the archives store tiles.** Each `NNN.zip` part holds one file per asset (`checkpoint`, `log.v3.json`, `issuer/<fingerprint>`, `tile/<L>/<N>`, `tile/data/<N>`, ...). Each zip entry is either *Stored* (no compression) or *Deflate*-compressed, and the zip's central directory records, per entry, its method, compressed and uncompressed sizes and the CRC-32 of the uncompressed bytes. `photocamera-archiver` stores data tiles with Deflate, because they compress well (CT entries repeat a lot of structure), and hash tiles, checkpoints, `log.v3.json` and issuers as Stored. The server handles either method for any asset; only encrypted entries and other methods are refused (`503`).
+
+**Data tiles (`/<log>/tile/data/...`, full and partial), `CT_DATA_TILE_GZIP=true` (default):**
+
+- A Deflate entry is sent **as stored**: the server wraps the entry's DEFLATE bytes in a gzip member (RFC 1952: a fixed 10-byte header, the stored bytes, and an 8-byte trailer with the CRC-32 and uncompressed size taken from the central directory) and sends it with `Content-Encoding: gzip`. A gzip member is a DEFLATE stream plus that framing, so nothing is inflated or recompressed: serving a tile costs about 13 µs of CPU instead of about 1.2 ms to inflate a 350 KB tile, and the bytes on the wire are the compressed size plus 18.
+- `Accept-Encoding` is **not** consulted, and no `Vary` header is sent: the response is the same for every client. [static-ct-api](https://c2sp.org/static-ct-api) requires clients to accept `Content-Encoding: gzip` on data tiles, and HTTP clients that ask for gzip (as Go's and curl's `--compressed` do) decode it transparently. A client that sends no `Accept-Encoding` still gets gzip.
+- A Stored data tile is sent as its plain bytes, with no `Content-Encoding`.
+- `Content-Length` is always set: the gzip size (stored size + 18) or the plain size. `HEAD` returns the same headers from the zip index without reading the entry.
+- With the entry cache on (`CT_ENTRY_CACHE_MAX_BYTES` > 0) the gzip-framed bytes are what is cached, about 1.8x smaller than decompressed tiles; with it off the tile is streamed from the part (one ranged read on S3).
+
+**Data tiles with `CT_DATA_TILE_GZIP=false`:** every data tile is inflated, checked, and sent as plain bytes with no `Content-Encoding` and an exact `Content-Length`, as before gzip passthrough existed. Use it for clients that cannot handle gzip, at the cost of the CPU to inflate each tile (and cache entries about 1.8x larger).
+
+**All other assets** (hash tiles, checkpoint, `log.v3.json`, issuers) are always sent as plain bytes with no `Content-Encoding`, inflated first if an archive happens to store them with Deflate.
+
+**Integrity checks.** Whenever the server decompresses an entry (other assets, Stored data tiles, and every data tile with `CT_DATA_TILE_GZIP=false`), it checks the size and CRC-32 against the central directory before serving or caching it, and answers `503` if they differ. With gzip passthrough it does **not** inflate the data tile, so it cannot check its CRC-32: a corrupt Deflate data tile is served (and cached) as-is. The check moves to the client: the gzip trailer carries the CRC-32 and size from the central directory, so a client's gzip decoder rejects a corrupt tile (Go's `compress/gzip` returns `gzip: invalid checksum`). The server still checks each entry's local file header against the central directory, so a part that was replaced or truncated is detected and reloaded. If your archives may be corrupt (for example torrent downloads not yet verified), or your clients do not verify gzip checksums, set `CT_DATA_TILE_GZIP=false`.
 
 ## Usage Examples
 
@@ -273,7 +324,10 @@ This repo uses `.specify/` + `specs/<feature>/` for spec-driven development.
 
 ```
 cmd/ct-archive-serve/        # CLI entrypoint
-internal/ct-archive-serve/   # Core implementation
+internal/ct-archive-serve/   # Core implementation (HTTP server, zip part index and cache, local and S3 part stores)
+tests/extended/              # End-to-end tests (make test-extended): Garage init, sample archive, HTTP tests
+specs/001-ct-archive-serve/  # Specification, plan and HTTP contract
+compose*.yml, systemd/       # Container and quadlet examples
 ```
 
 **Go Version**: Target runtime **Go 1.27.5+**
@@ -281,6 +335,7 @@ internal/ct-archive-serve/   # Core implementation
 ### Local Tooling
 
 - `make test`: Run tests
+- `make test-extended`: Run end-to-end tests in containers (needs Docker with compose, or `COMPOSE="podman compose"`). It starts the `compose-test.yml` stack (a single-node [Garage](https://garagehq.deuxfleurs.fr/) S3 server with the sample archive part uploaded with signed requests) plus a second `ct-archive-serve`, so two `ct-archive-serve` containers on the S3 backend (`CT_DATA_TILE_GZIP` on and off), and checks every asset type over HTTP: gzip data tiles (headers, `Content-Length`, CRC-checked gunzip against the original bytes, HEAD), the opt-out, hash tiles, issuers, `logs.v3.json`, 404s, and the S3 metrics. `KEEP=1` leaves the containers running; `BUILD=0` reuses an existing `ct-archive-serve:test` image. CI runs it as the `test-extended` job.
 - `make lint`: Run linters (requires `golangci-lint`)
 - `make security`: Run security checks (optionally uses `govulncheck` and `trivy` if installed)
 

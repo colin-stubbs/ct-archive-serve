@@ -1,6 +1,7 @@
 package ctarchiveserve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // copyBufPool is a sync.Pool for reusable 32KB buffers used with io.CopyBuffer.
@@ -128,11 +127,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// For HEAD requests, use a response writer that discards the body
 	if r.Method == http.MethodHead {
 		headWriter := &headResponseWriter{ResponseWriter: w}
-		promhttp.Handler().ServeHTTP(headWriter, r)
+		s.metrics.Handler().ServeHTTP(headWriter, r)
 		return
 	}
 	
-	promhttp.Handler().ServeHTTP(w, r)
+	s.metrics.Handler().ServeHTTP(w, r)
 }
 
 // headResponseWriter wraps http.ResponseWriter to discard body for HEAD requests.
@@ -188,7 +187,7 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "checkpoint")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "checkpoint")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -232,7 +231,7 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "log.v3.json")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "log.v3.json")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -283,7 +282,7 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)
@@ -340,32 +339,24 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	entry, err := s.openDataTile(zipPath, route.EntryPath)
+	if r.Method == http.MethodHead {
+		// HEAD: answered from the part index, without reading the entry.
+		size, gzip, err := s.statDataTile(r.Context(), zipPath, route.EntryPath)
+		if err != nil {
+			writeZipError(w, r, err)
+			return
+		}
+		setDataTileHeaders(w, size, gzip)
+		return
+	}
+
+	entry, err := s.openDataTile(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = entry.Close() }()
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", immutableCacheControl)
-	if entry.Gzip {
-		w.Header().Set("Content-Encoding", "gzip")
-	}
-	if entry.Size >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
-	}
-	if r.Method == http.MethodHead {
-		return // HEAD: no body
-	}
+	setDataTileHeaders(w, entry.Size, entry.Gzip)
 
 	bufp, _ := copyBufPool.Get().(*[]byte) //nolint:errcheck // pool New always returns *[]byte
 	defer copyBufPool.Put(bufp)
@@ -378,16 +369,57 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 
 // openDataTile opens a data tile entry, gzip-framed unless
 // Config.DisableDataTileGzip is set, in which case it is decompressed and its
-// size is reported as unknown (Size -1).
-func (s *Server) openDataTile(zipPath, entryName string) (*Entry, error) {
+// size is the decompressed size from the part index, so GET and HEAD send the
+// same Content-Length.
+func (s *Server) openDataTile(ctx context.Context, zipPath, entryName string) (*Entry, error) {
 	if !s.cfg.DisableDataTileGzip {
-		return s.zipReader.OpenEntryGzip(zipPath, entryName)
+		return s.zipReader.OpenEntryGzip(ctx, zipPath, entryName)
 	}
-	rc, err := s.zipReader.OpenEntry(zipPath, entryName)
+	size, err := s.zipReader.StatEntry(ctx, zipPath, entryName)
 	if err != nil {
 		return nil, err
 	}
-	return &Entry{ReadCloser: rc, Size: -1}, nil
+	rc, err := s.zipReader.OpenEntry(ctx, zipPath, entryName)
+	if err != nil {
+		return nil, err
+	}
+	return &Entry{ReadCloser: rc, Size: size}, nil
+}
+
+// statDataTile returns the size and encoding a data tile would be sent with,
+// from the part index alone, honouring Config.DisableDataTileGzip.
+func (s *Server) statDataTile(ctx context.Context, zipPath, entryName string) (size int64, gzip bool, err error) {
+	if !s.cfg.DisableDataTileGzip {
+		return s.zipReader.StatEntryGzip(ctx, zipPath, entryName)
+	}
+	size, err = s.zipReader.StatEntry(ctx, zipPath, entryName)
+	return size, false, err
+}
+
+// setDataTileHeaders sets the response headers of a data tile. A negative
+// size (unknown) omits Content-Length.
+func setDataTileHeaders(w http.ResponseWriter, size int64, gzip bool) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", immutableCacheControl)
+	if gzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	if size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+}
+
+// writeZipError answers a ZipReader error: 404 for ErrNotFound, 503 for
+// ErrZipTemporarilyUnavailable, 500 otherwise.
+func writeZipError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, ErrZipTemporarilyUnavailable):
+		http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+	}
 }
 
 // handleIssuer serves GET /<log>/issuer/<fingerprint> per spec.md FR-002, FR-009.
@@ -405,7 +437,7 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 
 	// Issuers are in 000.zip
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			http.NotFound(w, r)

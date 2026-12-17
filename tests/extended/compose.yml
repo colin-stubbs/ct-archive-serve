@@ -1,0 +1,23 @@
+---
+# Override for compose-test.yml used by run.sh (make test-extended): adds a
+# second ct-archive-serve with CT_DATA_TILE_GZIP=false next to the default
+# one. Paths here are relative to the repository root (compose-test.yml).
+services:
+  ct-archive-serve-nogzip:
+    image: ${CT_ARCHIVE_SERVE_TEST_IMAGE:-ct-archive-serve:test}
+    depends_on:
+      garage-init:
+        condition: service_completed_successfully
+    environment:
+      CT_ARCHIVE_BACKEND: s3
+      CT_ARCHIVE_S3_ENDPOINT: http://garage:3900
+      CT_ARCHIVE_S3_BUCKET: ct-archive-test
+      CT_ARCHIVE_S3_PREFIX: archive
+      CT_ARCHIVE_S3_REGION: garage
+      CT_ARCHIVE_S3_ACCESS_KEY_ID: GK0123456789abcdef01234567
+      CT_ARCHIVE_S3_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      CT_ARCHIVE_S3_PATH_STYLE: "true"
+      CT_ARCHIVE_S3_TIMEOUT: 5s
+      CT_DATA_TILE_GZIP: "false"
+    ports:
+      - "127.0.0.1:${CT_EXTENDED_NOGZIP_PORT:-18082}:8080"

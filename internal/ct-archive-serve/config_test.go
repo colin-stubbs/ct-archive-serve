@@ -1,6 +1,10 @@
 package ctarchiveserve
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -175,3 +179,67 @@ func TestParseConfig_TrustedSources(t *testing.T) {
 	}
 }
 
+func TestParseConfig_S3Backend(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"CT_ARCHIVE_BACKEND":     "s3",
+		"CT_ARCHIVE_S3_ENDPOINT": "http://weed0.example.net:8333",
+		"CT_ARCHIVE_S3_BUCKET":   "ctlog-ro",
+	}
+	with := func(kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+
+	cfg, err := parseConfigFromMap(with("CT_ARCHIVE_S3_LOG_PREFIX", "ipng_", "CT_ARCHIVE_S3_TIMEOUT", "30s"))
+	if err != nil {
+		t.Fatalf("parseConfigFromMap() error = %v", err)
+	}
+	want := S3Config{Endpoint: "http://weed0.example.net:8333", Bucket: "ctlog-ro", PathStyle: true, MaxConns: 256, Timeout: 30 * time.Second, MaxRetries: 3, ListTimeout: 5 * time.Minute}
+	if cfg.ArchiveBackend != "s3" || cfg.S3 != want || cfg.LogNamePrefix != "ipng_" {
+		t.Errorf("cfg = backend %q, S3 %+v, LogNamePrefix %q", cfg.ArchiveBackend, cfg.S3, cfg.LogNamePrefix)
+	}
+
+	cfg, err = parseConfigFromMap(with("CT_ARCHIVE_S3_ACCESS_KEY_ID", "AKID", "CT_ARCHIVE_S3_SECRET_ACCESS_KEY", "hunter2"))
+	if err != nil {
+		t.Fatalf("parseConfigFromMap() with credentials error = %v", err)
+	}
+	if cfg.S3.AccessKey != "AKID" || string(cfg.S3.SecretKey) != "hunter2" {
+		t.Errorf("credentials = %q, %q", cfg.S3.AccessKey, string(cfg.S3.SecretKey))
+	}
+	// The secret must not leak when the config is printed or logged.
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("config", "s3", cfg.S3, "secret", cfg.S3.SecretKey)
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s", cfg, cfg, cfg, cfg.S3.SecretKey), logged.String()} {
+		if strings.Contains(out, "hunter2") {
+			t.Errorf("secret leaked: %s", out)
+		}
+	}
+
+	// The S3 variables are ignored for the local backend.
+	if cfg, err := parseConfigFromMap(map[string]string{"CT_ARCHIVE_S3_LOG_PREFIX": "ipng_"}); err != nil || cfg.LogNamePrefix != "" || cfg.ArchiveBackend != "local" {
+		t.Errorf("local backend: cfg %+v, err %v", cfg, err)
+	}
+
+	for name, env := range map[string]map[string]string{
+		"unknown backend":  {"CT_ARCHIVE_BACKEND": "ftp"},
+		"missing endpoint": with("CT_ARCHIVE_S3_ENDPOINT", ""),
+		"missing bucket":   with("CT_ARCHIVE_S3_BUCKET", ""),
+		"only key id":      with("CT_ARCHIVE_S3_ACCESS_KEY_ID", "AKID"),
+		"bad path style":   with("CT_ARCHIVE_S3_PATH_STYLE", "maybe"),
+		"bad max conns":    with("CT_ARCHIVE_S3_MAX_CONNS", "0"),
+		"bad timeout":      with("CT_ARCHIVE_S3_TIMEOUT", "-1s"),
+		"bad max retries":  with("CT_ARCHIVE_S3_MAX_RETRIES", "0"),
+		"bad list timeout": with("CT_ARCHIVE_S3_LIST_TIMEOUT", "soon"),
+	} {
+		if _, err := parseConfigFromMap(env); err == nil {
+			t.Errorf("%s: parseConfigFromMap() error = nil, want an error", name)
+		}
+	}
+}

@@ -1,3 +1,35 @@
+* 2026-12-16 - Bring the documentation up to date with the S3 backend and gzip passthrough
+
+- README: new "Compression: zip, Deflate and gzip" section (how parts store tiles, when data tiles are sent as gzip, `CT_DATA_TILE_GZIP`, no `Accept-Encoding` negotiation, `Content-Length` and `HEAD`, caching, and that gzip passthrough leaves the CRC-32 check to the client); table of contents and code structure updated
+- spec.md: `CT_ARCHIVE_S3_MAX_RETRIES` and `CT_ARCHIVE_S3_LIST_TIMEOUT` in FR-014, with S3 error and failed-listing behaviour; the CRC-32 rules in NFR-004a; `compose-test.yml` in NFR-014; the Garage end-to-end tests in SC-007. contracts/http.md: data tile `Content-Length`, `HEAD`, no `Vary`, CRC-32 checking
+- plan.md and research.md describe the PartStore, PartIndex and PartCache design instead of `archive/zip`, ZipIntegrityCache and ZipPartCache; quickstart.md has the right `CT_ZIP_CACHE_MAX_OPEN` default (2048) and the missing cache, gzip and S3 settings; the internal README maps the gzip and decompressed paths to the code
+- compose.yml, compose-all.yml and systemd/ct-archive-serve.container: commented S3 backend examples
+
+* 2026-12-16 - Add compose-test.yml to try the S3 backend against Garage
+
+- `compose-test.yml`: Garage S3 server, a `garage-init` container (garage CLI and curl, `tests/extended/Dockerfile.garage-init`) that configures it and uploads archive parts with SigV4, and `ct-archive-serve` on the S3 backend. Uploads the committed sample part (`tests/extended/sample-archive`) or any archive directory given in `CT_TEST_ARCHIVE_DIR`; re-running the init is safe
+- `make test-extended` now runs on this stack (plus a gzip-off server from `tests/extended/compose.yml`) instead of its own compose file and Go seed command
+- The sample part is committed, and a test keeps it in step with the generator (`go test ./tests/extended/sample -update` regenerates it)
+- Makefile: `make clean` no longer deletes files under `qbittorrent/`; removed the `docs/` trivy skip and semgrep install (unused), and fixed `install-tools` on apt and the Docker Hub push tag
+
+* 2026-12-16 - Merge the S3 backend (PR #13) into dev, and test it end to end
+
+- Merged pimvanpelt's PartStore and S3 backend on top of the gzip data tile opt-out and the EntryContentCache race fix. `CT_DATA_TILE_GZIP=false` still works with the new ZipReader; data tiles sent decompressed now carry `Content-Length` on GET and HEAD alike (new ZipReader.StatEntry)
+- Added `CT_ARCHIVE_S3_MAX_RETRIES` (default `3`; minio-go retried 10 times) and `CT_ARCHIVE_S3_LIST_TIMEOUT` (default `5m`; bucket listings at startup and refresh had no deadline)
+- Added fault-injection tests for the S3 store: endpoint and credential validation, env vars wired through to the requests sent (path style, prefix, SigV4 key and region, anonymous), timeouts and 5xx answers (503 to clients, retried as configured, part index kept), listings failing on any page or by timeout (no partial result, previous index kept), and 403 not reported as not found
+- Added `make test-extended` (tests/extended): Garage S3 server with a sample archive part, two ct-archive-serve containers on the S3 backend (gzip on and off), and HTTP tests of data tile compression, other assets, 404s, `logs.v3.json` and S3 metrics. CI runs it as a separate job
+
+* 2026-12-14 - Read zip parts through a PartStore, with an S3 backend
+
+- Parse each part's central directory into a compact PartIndex (about 60 B per entry, versus several hundred for archive/zip), read entries with ReadAt, and cache open parts in a sharded, reference-counted PartCache
+- Discover log folders and parts through a PartLister
+- Added the S3 backend (CT_ARCHIVE_BACKEND=s3, CT_ARCHIVE_S3_*) using minio-go: one ranged GET per tile, pinned to the object's ETag
+- Fixed /metrics, which served the default Prometheus registry and so exposed none of the ct_archive_serve_* metrics; it now serves the app registry with the Go and process collectors
+- Added metrics: s3_requests_total{op,result}, s3_request_duration_seconds{op}, s3_bytes_read_total, part_index_load_duration_seconds, part_index_bytes
+- Only zip integrity failures are remembered for CT_ZIP_INTEGRITY_FAIL_TTL; store read errors (I/O, S3 timeouts) answer 503 for that request only, and keep the part's index. A part is reloaded only when a read shows it changed (S3 ETag mismatch, or a truncated file)
+- Spec: FR-003 and the new FR-003c and FR-014 (S3 backend), FR-013 (store errors), NFR-002, NFR-009 (new metrics) and the new SC-007 (local and S3 serve identically); quickstart and the HTTP contract updated
+- Tests: an archive/zip oracle and fuzzing for the index parser, PartCache concurrency, and local and S3 (gofakes3) backends serving every route identically
+
 * 2026-12-16 - Fix data race in EntryContentCache.Get
 
 - Get now looks up, promotes and reads an entry under one shard write lock. Before, it read item.data after releasing the lock, racing with Put replacing the data in place (found by `go test -race` in TestServer_DataTileGzip_Concurrent)

@@ -40,7 +40,7 @@ func newGzipTestServer(t *testing.T, method uint16, files map[string][]byte, cac
 	if err != nil {
 		t.Fatalf("NewArchiveIndex() error = %v", err)
 	}
-	return NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(caches, caches), nil), zipPath
+	return NewServer(cfg, nil, metrics, archiveIndex, newTestZipReader(caches), nil), zipPath
 }
 
 // corruptEntryData flips bytes in the middle of entryName's stored data in the

@@ -3,6 +3,7 @@ package ctarchiveserve
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strconv"
@@ -17,6 +18,13 @@ type Config struct {
 	ArchivePath          string
 	ArchiveFolderPattern string
 	ArchiveFolderPrefix  string
+	// LogNamePrefix is prepended to a folder name (after ArchiveFolderPrefix
+	// is removed) to form the log name in URLs (CT_ARCHIVE_S3_LOG_PREFIX).
+	LogNamePrefix string
+
+	// ArchiveBackend is "local" (CT_ARCHIVE_PATH) or "s3".
+	ArchiveBackend string
+	S3             S3Config
 
 	LogListV3JSONRefreshInterval time.Duration
 	ArchiveRefreshInterval     time.Duration
@@ -40,6 +48,40 @@ type Config struct {
 
 	HTTPTrustedSources []netip.Prefix
 }
+
+// S3Config configures the s3 archive backend.
+type S3Config struct {
+	Endpoint  string
+	Bucket    string
+	Prefix    string
+	Region    string
+	AccessKey string
+	SecretKey Secret
+	PathStyle bool
+	MaxConns  int
+	Timeout   time.Duration
+	// MaxRetries is the most attempts per request, including the first
+	// (CT_ARCHIVE_S3_MAX_RETRIES). 1 disables retries.
+	MaxRetries int
+	// ListTimeout bounds one full listing of the bucket, all pages
+	// (CT_ARCHIVE_S3_LIST_TIMEOUT).
+	ListTimeout time.Duration
+}
+
+// Secret is a string that is redacted when formatted or logged, so a config
+// printed with %+v or passed to slog does not leak it. Use string(s) to read it.
+type Secret string
+
+const redacted = "<redacted>"
+
+func (s Secret) String() string   { return redacted }
+func (s Secret) GoString() string { return redacted }
+
+// LogValue implements slog.LogValuer.
+func (s Secret) LogValue() slog.Value { return slog.StringValue(redacted) }
+
+// MarshalText implements encoding.TextMarshaler, for JSON and other encoders.
+func (s Secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
 type envLookup func(key string) (string, bool)
 
@@ -83,6 +125,8 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 		ZipCacheMaxConcurrentOpens: 64,
 		ZipIntegrityFailTTL:        5 * time.Minute,
 		EntryContentCacheMaxBytes:  256 * 1024 * 1024, // 256 MiB default
+		ArchiveBackend:             "local",
+		S3:                         S3Config{PathStyle: true, MaxConns: 256, Timeout: 10 * time.Second, MaxRetries: 3, ListTimeout: 5 * time.Minute},
 		HTTPReadHeaderTimeout:      5 * time.Second,
 		HTTPIdleTimeout:            60 * time.Second,
 		HTTPMaxHeaderBytes:         8192,
@@ -236,6 +280,10 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 		cfg.HTTPReadTimeout = d
 	}
 
+	if err := parseS3Config(lookup, &cfg); err != nil {
+		return Config{}, err
+	}
+
 	if v, ok := lookup("CT_HTTP_TRUSTED_SOURCES"); ok {
 		ps, err := parseTrustedSourcesCSV(v)
 		if err != nil {
@@ -245,6 +293,79 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// parseS3Config reads CT_ARCHIVE_BACKEND and, for the s3 backend, the
+// CT_ARCHIVE_S3_* variables.
+func parseS3Config(lookup envLookup, cfg *Config) error {
+	if v, ok := lookup("CT_ARCHIVE_BACKEND"); ok && v != "" {
+		if v != "local" && v != "s3" {
+			return fmt.Errorf("CT_ARCHIVE_BACKEND: %q is not one of local, s3", v)
+		}
+		cfg.ArchiveBackend = v
+	}
+	if cfg.ArchiveBackend != "s3" {
+		return nil
+	}
+
+	str := map[string]*string{
+		"CT_ARCHIVE_S3_ENDPOINT":      &cfg.S3.Endpoint,
+		"CT_ARCHIVE_S3_BUCKET":        &cfg.S3.Bucket,
+		"CT_ARCHIVE_S3_PREFIX":        &cfg.S3.Prefix,
+		"CT_ARCHIVE_S3_REGION":        &cfg.S3.Region,
+		"CT_ARCHIVE_S3_ACCESS_KEY_ID": &cfg.S3.AccessKey,
+		"CT_ARCHIVE_S3_LOG_PREFIX":    &cfg.LogNamePrefix,
+	}
+	for k, dst := range str {
+		if v, ok := lookup(k); ok {
+			*dst = v
+		}
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_SECRET_ACCESS_KEY"); ok {
+		cfg.S3.SecretKey = Secret(v)
+	}
+	if cfg.S3.Endpoint == "" || cfg.S3.Bucket == "" {
+		return errors.New("CT_ARCHIVE_BACKEND=s3 requires CT_ARCHIVE_S3_ENDPOINT and CT_ARCHIVE_S3_BUCKET")
+	}
+	if (cfg.S3.AccessKey == "") != (cfg.S3.SecretKey == "") {
+		return errors.New("CT_ARCHIVE_S3_ACCESS_KEY_ID and CT_ARCHIVE_S3_SECRET_ACCESS_KEY must be set together")
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_PATH_STYLE"); ok && v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("CT_ARCHIVE_S3_PATH_STYLE: %w", err)
+		}
+		cfg.S3.PathStyle = b
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_MAX_CONNS"); ok && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_MAX_CONNS: must be an integer > 0, got %q", v)
+		}
+		cfg.S3.MaxConns = n
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_TIMEOUT"); ok && v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_TIMEOUT: must be a duration > 0, got %q", v)
+		}
+		cfg.S3.Timeout = d
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_MAX_RETRIES"); ok && v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_MAX_RETRIES: must be an integer > 0, got %q", v)
+		}
+		cfg.S3.MaxRetries = n
+	}
+	if v, ok := lookup("CT_ARCHIVE_S3_LIST_TIMEOUT"); ok && v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("CT_ARCHIVE_S3_LIST_TIMEOUT: must be a duration > 0, got %q", v)
+		}
+		cfg.S3.ListTimeout = d
+	}
+	return nil
 }
 
 func parseArchiveFolderPrefix(pattern string) (string, error) {
