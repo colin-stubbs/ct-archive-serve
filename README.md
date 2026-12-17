@@ -89,6 +89,34 @@ docker run --rm -p 80:8080 \
   ghcr.io/colin-stubbs/ct-archive-serve:latest
 ```
 
+### Image tags
+
+Images are built by `.github/workflows/image.yml` and pushed to `ghcr.io/colin-stubbs/ct-archive-serve`:
+
+| Tag | Built from |
+|-----|------------|
+| `latest` | `main` (latest release-ready code) |
+| `test` | `dev` (latest development code, for testing before it reaches `main`) |
+| `sha-<full commit sha>` | every pushed commit on `main` or `dev` |
+| `v*` | release tags |
+
+Docker and Podman only fetch a tag when it is missing locally, so a tag you pulled earlier is not updated when a newer build is pushed. Pull it again before testing:
+
+```bash
+docker pull ghcr.io/colin-stubbs/ct-archive-serve:test
+# or, with compose:
+IMAGE_TAG=test docker compose pull && IMAGE_TAG=test docker compose up -d
+```
+
+To check which commit a local image was built from (compare it with `git rev-parse origin/dev`):
+
+```bash
+docker image inspect ghcr.io/colin-stubbs/ct-archive-serve:test \
+  --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+```
+
+`compose.yml` also has a `build:` section, so `docker compose build` (or `up --build`) builds from your working tree and tags the result with the same `ghcr.io/...` name, hiding the registry image until you pull again.
+
 ### Docker Compose / Podman Compose
 
 This repository includes three compose files:
@@ -108,7 +136,13 @@ docker compose up
 
 # Full stack
 docker compose -f ./compose-all.yml up
+
+# Either file, with the dev build (see Image tags)
+IMAGE_TAG=test docker compose -f ./compose-all.yml pull
+IMAGE_TAG=test docker compose -f ./compose-all.yml up
 ```
+
+Both files use `ghcr.io/colin-stubbs/ct-archive-serve:${IMAGE_TAG:-latest}`.
 
 **Podman Compose:**
 
@@ -143,7 +177,7 @@ By default it uploads a small sample part (`tests/extended/sample-archive`, log 
 
 ### Systemd Quadlets
 
-Example systemd quadlets, intended for use with Podman-based containers running as an unprivileged non-root user, are available under the `systemd` folder.
+Example systemd quadlets, intended for use with Podman-based containers running as an unprivileged non-root user, are available under the `systemd` folder. `systemd/ct-archive-serve.container` uses `:latest`; change `Image=` to `:test` to run the `dev` build.
 
 ## Configuration
 

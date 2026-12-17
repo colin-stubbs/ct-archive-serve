@@ -4,6 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    # IMAGE_TAG=test runs the build of the dev branch (see README "Image tags")
     image: ghcr.io/colin-stubbs/ct-archive-serve:${IMAGE_TAG:-latest}
 
     ports:

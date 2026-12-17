@@ -1,5 +1,6 @@
 # ct-archive-serve.container
 [Container]
+# :latest is built from main, :test from dev (see README "Image tags")
 Image=ghcr.io/colin-stubbs/ct-archive-serve:latest
 
 # explicitly define hostname to avoid "systemd-ct-archive-serve" being used

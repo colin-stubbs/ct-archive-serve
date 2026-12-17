@@ -1,3 +1,8 @@
+* 2026-12-17 - Document image tags and how to test the dev build
+
+- README: new "Image tags" section (`latest` = `main`, `test` = `dev`, `sha-<commit>` per push, `v*` releases), why a previously pulled tag stays stale until `docker pull`, how to read the image's `org.opencontainers.image.revision` label, and that `docker compose build` shadows the registry image
+- `compose-all.yml` now honours `IMAGE_TAG` like `compose.yml` (`IMAGE_TAG=test` runs the `dev` build); the quadlet notes which tag maps to which branch
+
 * 2026-12-17 - Security testing: image scanning, signing, fuzzing, CodeQL, Scorecard
 
 - Container image: the runtime stage is now distroless `static-debian13` (no shell, package manager or curl) instead of `debian:trixie-slim` with curl, still running as `65534:65534`. Base images are pinned by digest. The `HEALTHCHECK` runs the new `-healthcheck` flag, which GETs `http://127.0.0.1:8080/logs.v3.json` and exits 0 on a 200 log list
