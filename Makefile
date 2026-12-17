@@ -1,4 +1,4 @@
-.PHONY: help test coverage test-extended lint security build-ct-archive-serve build-container build-container-multi build clean
+.PHONY: help test coverage test-extended fuzz lint security security-trivy security-govulncheck security-image build-ct-archive-serve build-container build-container-multi build clean
 
 # Configuration for local builds
 IMAGE_NAME ?= colin-stubbs/ct-archive-serve
@@ -15,7 +15,9 @@ help:
 	@echo "  coverage              Run unit tests with -race and print per-function coverage (coverage.out, coverage.html)"
 	@echo "  test-extended         Run end-to-end tests: ct-archive-serve containers on a Garage S3 backend (needs docker compose)"
 	@echo "  lint                  Run golangci-lint"
-	@echo "  security              Run govulncheck and trivy (if installed)"
+	@echo "  fuzz                  Run each fuzz target for FUZZTIME (default 30s)"
+	@echo "  security              Run govulncheck and trivy on the source tree (both must be installed)"
+	@echo "  security-image        Build the container image and scan it with trivy"
 	@echo "  build                 Build ct-archive-serve binary"
 	@echo "  build-container       Build Docker image"
 	@echo "  build-container-multi Build multi-platform Docker image"
@@ -57,7 +59,7 @@ security-trivy:
 	@if command -v trivy >/dev/null 2>&1; then \
 		trivy fs --scanners vuln,misconfig,secret .; \
 	else \
-		echo "trivy not found.;" \
+		echo "trivy not found."; \
 		exit 1; \
 	fi
 
@@ -69,6 +71,24 @@ security-govulncheck:
 		echo "govulncheck not found."; \
 		exit 1; \
 	fi
+
+# Build the runtime image and scan its OS packages and Go binary. Fails on
+# fixable HIGH/CRITICAL findings, as the image workflow does.
+SCAN_IMAGE ?= ct-archive-serve:scan
+security-image:
+	@command -v trivy >/dev/null 2>&1 || { echo "trivy not found."; exit 1; }
+	docker build -t $(SCAN_IMAGE) .
+	trivy image --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(SCAN_IMAGE)
+
+# Fuzzing: each target runs for FUZZTIME. Crashers are written to
+# internal/ct-archive-serve/testdata/fuzz/ and become regression tests.
+FUZZTIME ?= 30s
+FUZZ_TARGETS = FuzzParseRoute FuzzLoadPartIndex FuzzZipReaderEntries
+fuzz:
+	@for f in $(FUZZ_TARGETS); do \
+		echo "Fuzzing $$f for $(FUZZTIME)..."; \
+		go test -run '^$$' -fuzz "^$$f$$" -fuzztime $(FUZZTIME) ./internal/ct-archive-serve/ || exit 1; \
+	done
 
 # Code quality check (combines linting and security)
 quality: lint security

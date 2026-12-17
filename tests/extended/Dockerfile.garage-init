@@ -4,7 +4,7 @@
 ARG GARAGE_IMAGE=docker.io/dxflrs/garage:v2.6.0
 FROM ${GARAGE_IMAGE} AS garage
 
-FROM docker.io/curlimages/curl:8.24.0
+FROM docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
 COPY --from=garage /garage /usr/local/bin/garage
 COPY tests/extended/garage-init.sh /usr/local/bin/garage-init.sh
 # curlimages/curl's unprivileged user. It only needs to read the garage

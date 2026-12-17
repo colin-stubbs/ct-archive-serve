@@ -96,6 +96,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch route.Kind {
 	case RouteMetrics:
+		if s.cfg.HTTPMetricsAddr != "" {
+			// Served on its own listener (CT_HTTP_METRICS_ADDR) instead.
+			http.NotFound(rw, r)
+			break
+		}
 		s.handleMetrics(rw, r)
 	case RouteLogListV3JSON:
 		s.handleLogListV3JSON(rw, r)
@@ -142,6 +147,23 @@ func (s *Server) observeRequest(route Route, d time.Duration) {
 // isMethodAllowed returns true if the HTTP method is allowed (GET or HEAD).
 func (s *Server) isMethodAllowed(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
+}
+
+// MetricsHandler serves /metrics (GET and HEAD) for a separate metrics
+// listener; see Config.HTTPMetricsAddr. Other paths return 404.
+func (s *Server) MetricsHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		if !s.isMethodAllowed(r.Method) {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleMetrics(w, r)
+	})
 }
 
 // handleMetrics serves GET /metrics via promhttp.

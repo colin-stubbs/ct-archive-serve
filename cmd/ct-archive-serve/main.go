@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -39,9 +40,10 @@ func main() {
 
 // options are the command line flags.
 type options struct {
-	verbose bool
-	debug   bool
-	help    bool
+	verbose     bool
+	debug       bool
+	help        bool
+	healthcheck bool
 }
 
 // parseFlags parses the command line. Usage errors are written to stderr.
@@ -58,6 +60,7 @@ func parseFlags(args []string, stderr io.Writer) (options, *flag.FlagSet, error)
 	for _, name := range []string{"d", "debug"} {
 		fs.BoolVar(&o.debug, name, false, "Enable debug logging")
 	}
+	fs.BoolVar(&o.healthcheck, "healthcheck", false, "Check that a server on this host's port 8080 serves /logs.v3.json, then exit 0 if it does and 1 if not (for container health checks)")
 	if err := fs.Parse(args); err != nil {
 		return o, fs, fmt.Errorf("parse flags: %w", err)
 	}
@@ -91,6 +94,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, addr stri
 	if opts.help {
 		return printHelp(stdout, fs)
 	}
+	if opts.healthcheck {
+		return healthcheck(ctx, healthcheckURL(addr))
+	}
 
 	logger := ctarchiveserve.NewLogger(ctarchiveserve.LoggerOptions{Verbose: opts.verbose, Debug: opts.debug})
 	logger.Debug("Loading configuration from environment")
@@ -110,14 +116,84 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, addr stri
 	}
 	server.SetVerbose(opts.verbose)
 
+	// With CT_HTTP_METRICS_ADDR set, /metrics moves to its own listener so it
+	// need not be reachable wherever the archive is.
+	var metricsLn net.Listener
+	if cfg.HTTPMetricsAddr != "" {
+		metricsLn, err = (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.HTTPMetricsAddr)
+		if err != nil {
+			return fmt.Errorf("listen on %s (CT_HTTP_METRICS_ADDR): %w", cfg.HTTPMetricsAddr, err)
+		}
+	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", addr, err)
+		err = fmt.Errorf("listen on %s: %w", addr, err)
+		if metricsLn != nil {
+			err = errors.Join(err, metricsLn.Close())
+		}
+		return err
 	}
 	if ready != nil {
 		ready(ln.Addr())
 	}
-	return serve(ctx, newHTTPServer(cfg, server), ln, logger)
+	if metricsLn == nil {
+		return serve(ctx, newHTTPServer(cfg, server), ln, logger)
+	}
+
+	// Either listener failing stops both.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	metricsErr := make(chan error, 1)
+	go func() {
+		merr := serve(ctx, newHTTPServer(cfg, server.MetricsHandler()), metricsLn, logger.With("listener", "metrics"))
+		cancel()
+		metricsErr <- merr
+	}()
+	err = serve(ctx, newHTTPServer(cfg, server), ln, logger)
+	cancel()
+	return errors.Join(err, <-metricsErr)
+}
+
+// healthcheckTimeout bounds a -healthcheck request.
+const healthcheckTimeout = 5 * time.Second
+
+// healthcheckURL is the /logs.v3.json URL on the loopback address for a
+// server listening on addr.
+func healthcheckURL(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		port = "8080"
+	}
+	return "http://" + net.JoinHostPort("127.0.0.1", port) + "/logs.v3.json"
+}
+
+// healthcheck GETs url and succeeds if it answers 200 with a log list. It
+// replaces curl in the container image's HEALTHCHECK.
+func healthcheck(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, healthcheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	// No proxy: the check is for this host's own listener.
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("healthcheck: read %s: %w", url, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: %s returned %s", url, resp.Status)
+	}
+	if !bytes.Contains(body, []byte("log_list_timestamp")) {
+		return fmt.Errorf("healthcheck: %s is not a log list", url)
+	}
+	return nil
 }
 
 // newServer builds the archive backend, caches and logs.v3.json builder from
@@ -293,4 +369,7 @@ const envHelp = "\nEnvironment Variables:\n\n" +
 	"    source IP matches. If unset or empty, X-Forwarded-* headers are ignored.\n" +
 	"    Format: comma-separated IPs or CIDRs (e.g., 127.0.0.1/32,10.0.0.0/8)\n" +
 	"    Example: 127.0.0.1/32,10.0.0.0/8,172.16.0.0/12\n\n" +
+	"  CT_HTTP_METRICS_ADDR\n" +
+	"    Serve /metrics on its own listener at this host:port instead of on :8080 (default: unset)\n" +
+	"    When set, /metrics on :8080 returns 404. Example: 127.0.0.1:9090 or :9090\n\n" +
 	"For more details, see README.md\n"
