@@ -810,3 +810,44 @@ func TestRequestLog_IncludesRawURI(t *testing.T) {
 		t.Errorf("path = %q, want %q", entry.Path, "/../../etc/passwd")
 	}
 }
+
+// TestRequestLog_EscapesClientValues checks that control characters, terminal
+// escapes and non-ASCII bytes from the URL and forwarded headers reach the log
+// only as \xHH escapes, so they cannot forge log lines or drive a terminal.
+func TestRequestLog_EscapesClientValues(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	server := NewServer(Config{}, logger, NewMetrics(prometheus.NewRegistry()), nil, nil, nil)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x%0a%1b%5b2J%c3%a9/checkpoint", nil)
+	// Raw bytes as some clients send them, without percent-encoding.
+	req.RequestURI = "/x\n\x1b[2J\xc3\xa9/checkpoint"
+	req.Header.Set("X-Forwarded-Host", "evil\x1b]0;pwned\x07.example")
+	req.Header.Set("X-Forwarded-Proto", "https\r\nfake")
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+
+	line := buf.Bytes()
+	for i, c := range line[:len(line)-1] { // last byte is the record's newline
+		if c < 0x20 || c > 0x7e {
+			t.Fatalf("log byte %d = %#x is not printable ASCII: %q", i, c, line)
+		}
+	}
+
+	var entry map[string]any
+	if err := json.Unmarshal(line, &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", line, err)
+	}
+	want := map[string]string{
+		"path":              `/x\x0a\x1b[2J\xc3\xa9/checkpoint`,
+		"uri":               `/x\x0a\x1b[2J\xc3\xa9/checkpoint`,
+		"x_forwarded_host":  `evil\x1b]0;pwned\x07.example`,
+		"x_forwarded_proto": `https\x0d\x0afake`,
+	}
+	for k, v := range want {
+		if entry[k] != v {
+			t.Errorf("%s = %q, want %q", k, entry[k], v)
+		}
+	}
+}

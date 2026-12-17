@@ -1,7 +1,8 @@
 * 2026-12-17 - Log the raw request URI (issue #4)
 
 - HTTP request logs now include `uri`, the request target exactly as the client sent it (`r.RequestURI`: still percent-encoded, with the query string). `path` stays the decoded path, so a probe such as `/%2e%2e/%2e%2e/etc/passwd?x=1` was logged only as `/../../etc/passwd`
-- spec.md NFR-010 and the internal README list the new field
+- Client-supplied values in request logs (`path`, `uri`, `log`, `x_forwarded_host`, `x_forwarded_proto`) are sanitized so URL input cannot be used for log injection or terminal escape attacks: printable ASCII is kept, every other byte (CR, LF, ESC and other control characters, DEL, non-ASCII and invalid UTF-8) is written as `\xHH`, a backslash as `\\`, and each value is cut at 2048 bytes
+- spec.md NFR-010 and the internal README list the new field and the escaping rules
 
 * 2026-12-16 - Bring the documentation up to date with the S3 backend and gzip passthrough
 

@@ -353,6 +353,7 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - Logging MUST be written to process stdout/stderr (for container/daemon operation):
     - INFO/WARN/DEBUG logs SHOULD go to stdout; ERROR and higher SHOULD go to stderr
     - HTTP request logs MUST be emitted as structured JSON and include at least: request path, the raw request URI as sent by the client (`uri`: still percent-encoded, with any query string, so path traversal and other probes are visible), derived `<log>` (when applicable), selected zip part (when applicable), status code, and duration
+    - Client-supplied values in logs (`path`, `uri`, `log`, `x_forwarded_host`, `x_forwarded_proto`) MUST be sanitized so they cannot forge log lines or drive a terminal: printable ASCII (0x20-0x7E) is kept, every other byte (control characters such as CR, LF and ESC, DEL, and each byte of non-ASCII or invalid UTF-8) is written as `\xHH`, a backslash is written as `\\`, and each value is cut at 2048 bytes with a note of its full size
     - HTTP request logs MUST include `X-Forwarded-Host` and `X-Forwarded-Proto` values when present, even when ignored for URL formation due to untrusted source IPs
     - HTTP request logs for successful responses (HTTP 2xx) MUST be emitted only when `-v/--verbose` is enabled; non-2xx responses MUST be logged regardless of `-v`
   - **Startup debug logging**: When `-d/--debug` is enabled, the server MUST emit detailed debug logs during startup phases, including:
