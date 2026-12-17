@@ -88,7 +88,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Allow", "GET, HEAD")
 		rw.statusCode = http.StatusMethodNotAllowed
 		http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
-		s.logRequest(r, route, rw.statusCode, time.Since(start))
+		elapsed := time.Since(start)
+		s.observeRequest(route, elapsed)
+		s.logRequest(r, route, rw.statusCode, elapsed)
 		return
 	}
 
@@ -111,8 +113,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Other routes will be implemented in later tasks
 		http.NotFound(rw, r)
 	}
-	
-	s.logRequest(r, route, rw.statusCode, time.Since(start))
+
+	elapsed := time.Since(start)
+	s.observeRequest(route, elapsed)
+	s.logRequest(r, route, rw.statusCode, elapsed)
+}
+
+// observeRequest records the request/serving metrics of spec.md NFR-009:
+// the /logs.v3.json aggregate, and per-log aggregates for /<log>/... requests.
+// The log label is only set for logs in the archive index, so clients cannot
+// create series by requesting made-up log names.
+func (s *Server) observeRequest(route Route, d time.Duration) {
+	if s.metrics == nil {
+		return
+	}
+	if route.Kind == RouteLogListV3JSON {
+		s.metrics.ObserveLogListV3JSONRequest(d)
+		return
+	}
+	if route.Log == "" {
+		return
+	}
+	if _, ok := s.archiveIndex.LookupLog(route.Log); ok {
+		s.metrics.ObserveLogRequest(route.Log, d)
+	}
 }
 
 // isMethodAllowed returns true if the HTTP method is allowed (GET or HEAD).
@@ -189,15 +213,7 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	zipPath := archiveLog.FolderPath + "/000.zip"
 	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "checkpoint")
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -233,15 +249,7 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	zipPath := archiveLog.FolderPath + "/000.zip"
 	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "log.v3.json")
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -284,15 +292,7 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
 	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -439,15 +439,7 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 	zipPath := archiveLog.FolderPath + "/000.zip"
 	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()

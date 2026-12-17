@@ -1,4 +1,4 @@
-.PHONY: help test test-extended lint security build-ct-archive-serve build-container build-container-multi build clean
+.PHONY: help test coverage test-extended lint security build-ct-archive-serve build-container build-container-multi build clean
 
 # Configuration for local builds
 IMAGE_NAME ?= colin-stubbs/ct-archive-serve
@@ -12,6 +12,7 @@ BIN_DIR ?= bin
 help:
 	@echo "Targets:"
 	@echo "  test                  Run unit tests"
+	@echo "  coverage              Run unit tests with -race and print per-function coverage (coverage.out, coverage.html)"
 	@echo "  test-extended         Run end-to-end tests: ct-archive-serve containers on a Garage S3 backend (needs docker compose)"
 	@echo "  lint                  Run golangci-lint"
 	@echo "  security              Run govulncheck and trivy (if installed)"
@@ -33,6 +34,11 @@ test:
 force-test:
 	go test -v -count=1 ./... 1>test.log 2>&1
 	cat test.log
+
+coverage:
+	go test -race -covermode=atomic -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out
+	go tool cover -html=coverage.out -o coverage.html
 
 # End-to-end tests against real containers: Garage (S3) holding a sample
 # archive part, and ct-archive-serve on the S3 backend with gzip data tiles on

@@ -1,3 +1,12 @@
+* 2026-12-17 - Unit test coverage from 80% to 90%, and the bugs the new tests found
+
+- Request metrics were never recorded: `ct_archive_serve_http_log_requests_total`, `..._log_request_duration_seconds`, `..._loglistv3_json_requests_total` and `..._loglistv3_json_request_duration_seconds` were registered but always read 0. `Server.ServeHTTP` now records them (all statuses, 405 included). The `log` label is only set for logs in the archive index, so made-up log names in URLs create no series
+- Entry cache gauges: `ct_archive_serve_entry_cache_bytes` was not updated when an entry was replaced in place, and the totals behind both gauges were read from other shards without their locks (a data race under `-race`). The cache now keeps atomic totals and moves the gauges by deltas
+- `cmd/ct-archive-serve`: `main()` is split into `run()` (flags, config, backend selection, listener, graceful shutdown on cancel) and helpers, so startup and shutdown are tested. Startup errors are returned and printed instead of `log.Fatalf`/`os.Exit` from inside. `-h` now lists `CT_DATA_TILE_GZIP` and the right defaults for `CT_ZIP_CACHE_MAX_OPEN` (2048) and `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS` (64); a test fails if a variable read by config.go is missing from `-h`
+- Handlers for checkpoint, log.v3.json, hash tiles and issuers use `writeZipError` instead of four copies of the same error mapping
+- New tests: every config variable's override, bounds and error message, and `LoadConfig`; 404/503/500 and HEAD for every asset route, including that no error is sent with an immutable `Cache-Control`; tiles in missing parts; `/logs.v3.json` before refresh, after a failed refresh and once refreshed; the cache, integrity, discovery and request metrics; archive index refresh (added and removed logs and parts, first discovery time, failed listing keeps the last snapshot, the refresh loop); logs.v3.json builder skipping unusable logs, its cache, state from log.v3.json, and its refresh loop; the split stdout/stderr logger
+- CI: the race test job writes a coverage profile, uploads it, and fails below 85% total coverage. `make coverage` prints per-function coverage and writes coverage.html
+
 * 2026-12-17 - README: full configuration reference and reverse proxy guide
 
 - Configuration is now a complete table of every environment variable read by config.go (defaults, limits and what each does), grouped as archive discovery, caching and serving, HTTP server, S3 backend, and the test-only variables used by compose-test.yml and `make test-extended`

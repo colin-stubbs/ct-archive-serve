@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // defaultEntryContentShards is the number of internal shards used to reduce lock
@@ -25,6 +26,12 @@ type EntryContentCache struct {
 	metrics   *Metrics
 	shards    []entryContentShard
 	numShards uint64
+
+	// totalBytes and totalItems sum curBytes and the item counts of all
+	// shards. They are updated by deltas under each shard's lock, so they
+	// can be read without taking every shard lock.
+	totalBytes atomic.Int64
+	totalItems atomic.Int64
 }
 
 // entryContentShard is a single shard of the EntryContentCache.
@@ -152,9 +159,10 @@ func (c *EntryContentCache) Put(zipPath, entryName string, data []byte) {
 	// If already cached, update in place.
 	if elem, ok := shard.items[key]; ok {
 		old, _ := elem.Value.(*entryCacheItem) //nolint:errcheck // internal invariant: LRU list only contains *entryCacheItem
-		shard.curBytes -= int64(len(old.data))
+		delta := size - int64(len(old.data))
 		old.data = data
-		shard.curBytes += size
+		shard.curBytes += delta
+		c.account(delta, 0)
 		shard.lru.MoveToFront(elem)
 		evictShardUntilBudget(c, shard)
 		return
@@ -169,12 +177,7 @@ func (c *EntryContentCache) Put(zipPath, entryName string, data []byte) {
 	elem := shard.lru.PushFront(item)
 	shard.items[key] = elem
 	shard.curBytes += size
-
-	if c.metrics != nil {
-		totalBytes, totalItems := c.totals()
-		c.metrics.SetEntryCacheBytes(totalBytes)
-		c.metrics.SetEntryCacheItems(totalItems)
-	}
+	c.account(size, 1)
 }
 
 // Invalidate removes all cached entries for the given zipPath.
@@ -203,21 +206,18 @@ func (c *EntryContentCache) Invalidate(zipPath string) {
 		}
 
 		for _, key := range toDelete {
-			if elem, ok := shard.items[key]; ok {
-				item, _ := elem.Value.(*entryCacheItem) //nolint:errcheck // internal invariant: LRU list only contains *entryCacheItem
-				shard.curBytes -= int64(len(item.data))
-				shard.lru.Remove(elem)
-				delete(shard.items, key)
+			elem, ok := shard.items[key]
+			if !ok {
+				continue
 			}
+			item, _ := elem.Value.(*entryCacheItem) //nolint:errcheck // internal invariant: LRU list only contains *entryCacheItem
+			shard.curBytes -= int64(len(item.data))
+			c.account(-int64(len(item.data)), -1)
+			shard.lru.Remove(elem)
+			delete(shard.items, key)
 		}
 
 		shard.mu.Unlock()
-	}
-
-	if c.metrics != nil {
-		totalBytes, totalItems := c.totals()
-		c.metrics.SetEntryCacheBytes(totalBytes)
-		c.metrics.SetEntryCacheItems(totalItems)
 	}
 }
 
@@ -232,6 +232,7 @@ func evictShardBack(c *EntryContentCache, shard *entryContentShard) {
 	shard.lru.Remove(elem)
 	item, _ := elem.Value.(*entryCacheItem) //nolint:errcheck // internal invariant: LRU list only contains *entryCacheItem
 	shard.curBytes -= int64(len(item.data))
+	c.account(-int64(len(item.data)), -1)
 	delete(shard.items, item.key)
 
 	if c.metrics != nil {
@@ -247,12 +248,19 @@ func evictShardUntilBudget(c *EntryContentCache, shard *entryContentShard) {
 	}
 }
 
-// totals returns aggregate byte and item counts across all shards.
-// The values are approximate when called without holding all shard locks.
-func (c *EntryContentCache) totals() (totalBytes int64, totalItems int) {
-	for i := range c.shards {
-		totalBytes += c.shards[i].curBytes
-		totalItems += c.shards[i].lru.Len()
+// account records a change in the bytes and items held, in the totals and
+// in the cache gauges. Gauges are moved by deltas rather than set, so
+// concurrent updates from different shards cannot leave a stale value.
+func (c *EntryContentCache) account(dBytes, dItems int64) {
+	c.totalBytes.Add(dBytes)
+	c.totalItems.Add(dItems)
+	if c.metrics != nil {
+		c.metrics.AddEntryCacheBytes(dBytes)
+		c.metrics.AddEntryCacheItems(dItems)
 	}
-	return totalBytes, totalItems
+}
+
+// totals returns the bytes and items held across all shards.
+func (c *EntryContentCache) totals() (totalBytes int64, totalItems int) {
+	return c.totalBytes.Load(), int(c.totalItems.Load())
 }
