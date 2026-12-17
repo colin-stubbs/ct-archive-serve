@@ -1,3 +1,8 @@
+* 2026-12-17 - Log the raw request URI (issue #4)
+
+- HTTP request logs now include `uri`, the request target exactly as the client sent it (`r.RequestURI`: still percent-encoded, with the query string). `path` stays the decoded path, so a probe such as `/%2e%2e/%2e%2e/etc/passwd?x=1` was logged only as `/../../etc/passwd`
+- spec.md NFR-010 and the internal README list the new field
+
 * 2026-12-16 - Bring the documentation up to date with the S3 backend and gzip passthrough
 
 - README: new "Compression: zip, Deflate and gzip" section (how parts store tiles, when data tiles are sent as gzip, `CT_DATA_TILE_GZIP`, no `Accept-Encoding` negotiation, `Content-Length` and `HEAD`, caching, and that gzip passthrough leaves the CRC-32 check to the client); table of contents and code structure updated

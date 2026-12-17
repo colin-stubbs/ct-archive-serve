@@ -3,6 +3,8 @@ package ctarchiveserve
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -775,5 +777,36 @@ func TestServer_HandleIssuer_404(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Errorf("GET /nonexistent/issuer/abc123 status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+}
+
+// TestRequestLog_IncludesRawURI checks that request logs carry the request
+// target as the client sent it, not only the decoded path (issue #4).
+func TestRequestLog_IncludesRawURI(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	server := NewServer(Config{}, logger, NewMetrics(prometheus.NewRegistry()), nil, nil, nil)
+
+	const raw = "/%2e%2e/%2e%2e/etc/passwd?x=1"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, raw, nil)
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+
+	var entry struct {
+		Path string `json:"path"`
+		URI  string `json:"uri"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", buf.String(), err)
+	}
+	if entry.URI != raw {
+		t.Errorf("uri = %q, want %q", entry.URI, raw)
+	}
+	if entry.Path != "/../../etc/passwd" {
+		t.Errorf("path = %q, want %q", entry.Path, "/../../etc/passwd")
 	}
 }

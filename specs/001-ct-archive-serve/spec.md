@@ -345,14 +345,14 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
   - **Implementation note**: The expanded per-log metrics (successful/failed/errors counters for valid and nonexistent logs, as specified in lines 287-298) MUST be implemented to match this specification. The implementation SHOULD be verified against these requirements to ensure all specified metrics are exposed and updated at response time as required.
 - **NFR-010**: Logs MUST be structured (JSON) and suitable for production operations behind a reverse proxy:
   - The server MUST log errors with clear context (including request path and derived `<log>` when applicable) without leaking secrets. **Examples of required context fields for error logs**:
-    - For HTTP request errors: `method`, `path`, `status`, `duration_ms`, `log` (when applicable), `x_forwarded_host` and `x_forwarded_proto` (when present)
+    - For HTTP request errors: `method`, `path`, `uri`, `status`, `duration_ms`, `log` (when applicable), `x_forwarded_host` and `x_forwarded_proto` (when present)
     - For zip entry serving errors: `log`, `error`, and endpoint-specific fields (e.g., `level` and `index` for tile requests, `fingerprint` for issuer requests)
     - For archive discovery/refresh errors: `error` with a descriptive message indicating the operation that failed
     - All error logs MUST include the underlying error message (via `error` field) without exposing sensitive data such as file system paths outside the archive directory or cryptographic material
   - Verbosity MUST be controllable via `-v/--verbose` and `-d/--debug`
   - Logging MUST be written to process stdout/stderr (for container/daemon operation):
     - INFO/WARN/DEBUG logs SHOULD go to stdout; ERROR and higher SHOULD go to stderr
-    - HTTP request logs MUST be emitted as structured JSON and include at least: request path, derived `<log>` (when applicable), selected zip part (when applicable), status code, and duration
+    - HTTP request logs MUST be emitted as structured JSON and include at least: request path, the raw request URI as sent by the client (`uri`: still percent-encoded, with any query string, so path traversal and other probes are visible), derived `<log>` (when applicable), selected zip part (when applicable), status code, and duration
     - HTTP request logs MUST include `X-Forwarded-Host` and `X-Forwarded-Proto` values when present, even when ignored for URL formation due to untrusted source IPs
     - HTTP request logs for successful responses (HTTP 2xx) MUST be emitted only when `-v/--verbose` is enabled; non-2xx responses MUST be logged regardless of `-v`
   - **Startup debug logging**: When `-d/--debug` is enabled, the server MUST emit detailed debug logs during startup phases, including:

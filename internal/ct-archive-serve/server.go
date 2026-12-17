@@ -500,6 +500,10 @@ func (s *Server) logRequest(r *http.Request, route Route, statusCode int, durati
 	attrs := []interface{}{
 		"method", r.Method,
 		"path", r.URL.Path,
+		// uri is the request target exactly as the client sent it (still
+		// percent-encoded, with the query), so probes such as
+		// /%2e%2e/etc/passwd can be told apart from the decoded path.
+		"uri", r.RequestURI,
 		"status", statusCode,
 		"duration_ms", duration.Milliseconds(),
 	}
