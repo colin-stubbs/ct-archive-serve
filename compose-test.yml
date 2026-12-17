@@ -35,7 +35,10 @@ services:
     image: ${GARAGE_IMAGE:-docker.io/dxflrs/garage:v2.6.0}
     volumes:
       - ./tests/extended/garage.toml:/etc/garage.toml:ro
+      # Metadata and data must live (and be removed) together: Garage refuses
+      # to start with existing metadata but an empty data directory.
       - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
     ports:
       # S3 API, for inspecting the bucket with any S3 client.
       - "127.0.0.1:${GARAGE_PORT:-3900}:3900"
@@ -83,3 +86,4 @@ services:
 
 volumes:
   garage-meta:
+  garage-data:
