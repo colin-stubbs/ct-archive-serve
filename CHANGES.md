@@ -1,3 +1,10 @@
+* 2026-12-17 - README: full configuration reference and reverse proxy guide
+
+- Configuration is now a complete table of every environment variable read by config.go (defaults, limits and what each does), grouped as archive discovery, caching and serving, HTTP server, S3 backend, and the test-only variables used by compose-test.yml and `make test-extended`
+- New "Running behind a reverse proxy" section: how `/logs.v3.json` builds `submission_url` / `monitoring_url`, how `CT_HTTP_TRUSTED_SOURCES` gates `X-Forwarded-Host` / `X-Forwarded-Proto` on the connection's peer address, why HTTPS needs a trusted `X-Forwarded-Proto`, which address the proxy appears from under Docker, a tested nginx + compose example, and how to check a setup
+- New "Logging" section (JSON lines, the `uri` field, escaping of client values); S3 backend run example; Garage init container runs as non-root
+- compose.yml and compose-all.yml: corrected `CT_ZIP_CACHE_MAX_OPEN` (2048) and `CT_HTTP_WRITE_TIMEOUT` (60s) defaults, added `CT_ZIP_CACHE_MAX_CONCURRENT_OPENS` and `CT_ENTRY_CACHE_MAX_BYTES`
+
 * 2026-12-17 - Log the raw request URI (issue #4)
 
 - HTTP request logs now include `uri`, the request target exactly as the client sent it (`r.RequestURI`: still percent-encoded, with the query string). `path` stays the decoded path, so a probe such as `/%2e%2e/%2e%2e/etc/passwd?x=1` was logged only as `/../../etc/passwd`
