@@ -75,6 +75,10 @@ else
 	compose build
 fi
 
+# Start from a clean stack: volumes left by an earlier KEEP=1 run or a manual
+# compose-test.yml session would otherwise be reused.
+compose down -v --remove-orphans >/dev/null 2>&1 || true
+
 echo "==> Starting Garage, uploading the sample archive, starting ct-archive-serve"
 compose up -d --no-build
 wait_for "http://127.0.0.1:$CT_TEST_PORT/logs.v3.json" "ct-archive-serve"
