@@ -1,10 +1,14 @@
 # Init container for compose-test.yml: the garage CLI (to configure the
 # single-node test server) and curl (to upload archive parts with SigV4).
+# It runs once and exits, so it has no service to health-check.
 ARG GARAGE_IMAGE=docker.io/dxflrs/garage:v2.6.0
 FROM ${GARAGE_IMAGE} AS garage
 
 FROM docker.io/curlimages/curl:8.24.0
 COPY --from=garage /garage /usr/local/bin/garage
 COPY tests/extended/garage-init.sh /usr/local/bin/garage-init.sh
-USER root
+# curlimages/curl's unprivileged user. It only needs to read the garage
+# config, the node's public key in the shared metadata volume and /archive.
+USER curl_user
+HEALTHCHECK NONE
 ENTRYPOINT ["/bin/sh", "/usr/local/bin/garage-init.sh"]
