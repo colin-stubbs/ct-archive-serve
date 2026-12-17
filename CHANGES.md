@@ -4,6 +4,10 @@
 - Client-supplied values in request logs (`path`, `uri`, `log`, `x_forwarded_host`, `x_forwarded_proto`) are sanitized so URL input cannot be used for log injection or terminal escape attacks: printable ASCII is kept, every other byte (CR, LF, ESC and other control characters, DEL, non-ASCII and invalid UTF-8) is written as `\xHH`, a backslash as `\\`, and each value is cut at 2048 bytes
 - spec.md NFR-010 and the internal README list the new field and the escaping rules
 
+* 2026-12-17 - Fix `make test-extended` failing after an earlier compose-test.yml session
+
+- Garage refused to start ("Could not find expected marker file `garage-marker`") when the `garage-meta` volume survived from an earlier run (`docker compose -f compose-test.yml down` without `-v`, `KEEP=1`, or an interrupted run) but its data directory was new. `compose-test.yml` now keeps Garage's data directory in a `garage-data` volume alongside the metadata, and `tests/extended/run.sh` removes any leftover stack and volumes before starting
+
 * 2026-12-16 - Bring the documentation up to date with the S3 backend and gzip passthrough
 
 - README: new "Compression: zip, Deflate and gzip" section (how parts store tiles, when data tiles are sent as gzip, `CT_DATA_TILE_GZIP`, no `Accept-Encoding` negotiation, `Content-Length` and `HEAD`, caching, and that gzip passthrough leaves the CRC-32 check to the client); table of contents and code structure updated
