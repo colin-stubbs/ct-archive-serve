@@ -3,6 +3,8 @@ package ctarchiveserve
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -775,5 +777,77 @@ func TestServer_HandleIssuer_404(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Errorf("GET /nonexistent/issuer/abc123 status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+}
+
+// TestRequestLog_IncludesRawURI checks that request logs carry the request
+// target as the client sent it, not only the decoded path (issue #4).
+func TestRequestLog_IncludesRawURI(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	server := NewServer(Config{}, logger, NewMetrics(prometheus.NewRegistry()), nil, nil, nil)
+
+	const raw = "/%2e%2e/%2e%2e/etc/passwd?x=1"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, raw, nil)
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+
+	var entry struct {
+		Path string `json:"path"`
+		URI  string `json:"uri"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", buf.String(), err)
+	}
+	if entry.URI != raw {
+		t.Errorf("uri = %q, want %q", entry.URI, raw)
+	}
+	if entry.Path != "/../../etc/passwd" {
+		t.Errorf("path = %q, want %q", entry.Path, "/../../etc/passwd")
+	}
+}
+
+// TestRequestLog_EscapesClientValues checks that control characters, terminal
+// escapes and non-ASCII bytes from the URL and forwarded headers reach the log
+// only as \xHH escapes, so they cannot forge log lines or drive a terminal.
+func TestRequestLog_EscapesClientValues(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	server := NewServer(Config{}, logger, NewMetrics(prometheus.NewRegistry()), nil, nil, nil)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x%0a%1b%5b2J%c3%a9/checkpoint", nil)
+	// Raw bytes as some clients send them, without percent-encoding.
+	req.RequestURI = "/x\n\x1b[2J\xc3\xa9/checkpoint"
+	req.Header.Set("X-Forwarded-Host", "evil\x1b]0;pwned\x07.example")
+	req.Header.Set("X-Forwarded-Proto", "https\r\nfake")
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, req)
+
+	line := buf.Bytes()
+	for i, c := range line[:len(line)-1] { // last byte is the record's newline
+		if c < 0x20 || c > 0x7e {
+			t.Fatalf("log byte %d = %#x is not printable ASCII: %q", i, c, line)
+		}
+	}
+
+	var entry map[string]any
+	if err := json.Unmarshal(line, &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", line, err)
+	}
+	want := map[string]string{
+		"path":              `/x\x0a\x1b[2J\xc3\xa9/checkpoint`,
+		"uri":               `/x\x0a\x1b[2J\xc3\xa9/checkpoint`,
+		"x_forwarded_host":  `evil\x1b]0;pwned\x07.example`,
+		"x_forwarded_proto": `https\x0d\x0afake`,
+	}
+	for k, v := range want {
+		if entry[k] != v {
+			t.Errorf("%s = %q, want %q", k, entry[k], v)
+		}
 	}
 }

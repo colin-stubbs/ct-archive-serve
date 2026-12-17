@@ -50,7 +50,7 @@ The top-level `README.md` ("Compression: zip, Deflate and gzip") documents the b
 
 - **Non-2xx responses**: Always logged (INFO for 3xx/4xx, WARN for 4xx, ERROR for 5xx)
 - **2xx responses**: Logged only when verbose mode is enabled (`-v`/`--verbose` flag)
-- **Log format**: Structured JSON with fields: method, path, status, duration_ms, log (when applicable), x_forwarded_host, x_forwarded_proto
+- **Log format**: Structured JSON with fields: method, path (decoded), uri (raw request target as sent, still percent-encoded and with the query; client-supplied values are escaped by `sanitizeLogValue` in logsafe.go: non-printable and non-ASCII bytes become `\xHH`, max 2048 bytes), status, duration_ms, log (when applicable), x_forwarded_host, x_forwarded_proto
 
 ## Metrics Policy
 

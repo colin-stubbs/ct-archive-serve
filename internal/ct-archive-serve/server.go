@@ -212,7 +212,7 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write checkpoint response", "log", route.Log, "error", err)
+			s.logger.Error("Failed to write checkpoint response", "log", sanitizeLogValue(route.Log), "error", err)
 		}
 	}
 }
@@ -256,7 +256,7 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write log.v3.json response", "log", route.Log, "error", err)
+			s.logger.Error("Failed to write log.v3.json response", "log", sanitizeLogValue(route.Log), "error", err)
 		}
 	}
 }
@@ -307,7 +307,7 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write hash tile response", "log", route.Log, "level", route.TileLevel, "index", route.TileIndex, "error", err)
+			s.logger.Error("Failed to write hash tile response", "log", sanitizeLogValue(route.Log), "level", route.TileLevel, "index", route.TileIndex, "error", err)
 		}
 	}
 }
@@ -362,7 +362,7 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, entry, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write data tile response", "log", route.Log, "index", route.TileIndex, "error", err)
+			s.logger.Error("Failed to write data tile response", "log", sanitizeLogValue(route.Log), "index", route.TileIndex, "error", err)
 		}
 	}
 }
@@ -462,7 +462,7 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write issuer response", "log", route.Log, "fingerprint", route.IssuerFingerprint, "error", err)
+			s.logger.Error("Failed to write issuer response", "log", sanitizeLogValue(route.Log), "fingerprint", route.IssuerFingerprint, "error", err)
 		}
 	}
 }
@@ -499,21 +499,26 @@ func (s *Server) logRequest(r *http.Request, route Route, statusCode int, durati
 
 	attrs := []interface{}{
 		"method", r.Method,
-		"path", r.URL.Path,
+		"path", sanitizeLogValue(r.URL.Path),
+		// uri is the request target exactly as the client sent it (still
+		// percent-encoded, with the query), so probes such as
+		// /%2e%2e/etc/passwd can be told apart from the decoded path.
+		// All client-supplied values go through sanitizeLogValue.
+		"uri", sanitizeLogValue(r.RequestURI),
 		"status", statusCode,
 		"duration_ms", duration.Milliseconds(),
 	}
 
 	if route.Log != "" {
-		attrs = append(attrs, "log", route.Log)
+		attrs = append(attrs, "log", sanitizeLogValue(route.Log))
 	}
 
 	// Include X-Forwarded-* headers when present (for logging, not for URL formation)
 	if fwdHost := r.Header.Get("X-Forwarded-Host"); fwdHost != "" {
-		attrs = append(attrs, "x_forwarded_host", fwdHost)
+		attrs = append(attrs, "x_forwarded_host", sanitizeLogValue(fwdHost))
 	}
 	if fwdProto := r.Header.Get("X-Forwarded-Proto"); fwdProto != "" {
-		attrs = append(attrs, "x_forwarded_proto", fwdProto)
+		attrs = append(attrs, "x_forwarded_proto", sanitizeLogValue(fwdProto))
 	}
 
 	switch {
