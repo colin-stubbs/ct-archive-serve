@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"strconv"
@@ -47,6 +48,11 @@ type Config struct {
 	HTTPReadTimeout       time.Duration
 
 	HTTPTrustedSources []netip.Prefix
+
+	// HTTPMetricsAddr, when set (CT_HTTP_METRICS_ADDR, e.g. 127.0.0.1:9090),
+	// moves /metrics off the main listener onto its own listener at this
+	// address. Empty keeps /metrics on the main listener.
+	HTTPMetricsAddr string
 }
 
 // S3Config configures the s3 archive backend.
@@ -282,6 +288,13 @@ func parseConfigFromLookup(lookup envLookup) (Config, error) {
 
 	if err := parseS3Config(lookup, &cfg); err != nil {
 		return Config{}, err
+	}
+
+	if v, ok := lookup("CT_HTTP_METRICS_ADDR"); ok && v != "" {
+		if _, _, err := net.SplitHostPort(v); err != nil {
+			return Config{}, fmt.Errorf("CT_HTTP_METRICS_ADDR: %w", err)
+		}
+		cfg.HTTPMetricsAddr = v
 	}
 
 	if v, ok := lookup("CT_HTTP_TRUSTED_SOURCES"); ok {

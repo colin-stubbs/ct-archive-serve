@@ -280,6 +280,9 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
     - CSV list of trusted request source IPs and/or CIDR ranges (e.g., `127.0.0.1,10.0.0.0/8,192.168.1.10/32`)
     - When empty/unset, **no sources are trusted** and `X-Forwarded-Host`/`X-Forwarded-Proto` MUST be ignored for `/logs.v3.json` URL formation (but MUST still be logged; see `NFR-010`).
     - Invalid entries MUST fail startup with an invalid configuration error.
+  - `CT_HTTP_METRICS_ADDR` (default: empty)
+    - When set to a `host:port`, `GET /metrics` MUST be served only on a separate listener at that address (with the same timeouts and method policy), and `/metrics` on the main listener MUST return `404`. When empty/unset, `/metrics` stays on the main listener.
+    - A value that is not a `host:port`, or an address that cannot be bound, MUST fail startup.
 
 ### Non-Functional Requirements
 

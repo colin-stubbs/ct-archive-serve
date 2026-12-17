@@ -182,6 +182,7 @@ The server always listens on TCP `:8080` (plain HTTP); publish it on another hos
 | `CT_HTTP_WRITE_TIMEOUT` | `60s` | Time allowed to write a response, so slow or vanished clients do not hold goroutines. `0` disables. |
 | `CT_HTTP_IDLE_TIMEOUT` | `60s` | How long an idle keep-alive connection is kept. `0` disables. |
 | `CT_HTTP_MAX_HEADER_BYTES` | `8192` | Largest accepted request header block. Must be > 0. |
+| `CT_HTTP_METRICS_ADDR` | empty (`/metrics` on `:8080`) | `host:port` for a separate listener that serves only `/metrics` (for example `127.0.0.1:9090`, or `:9090` inside a container). When set, `/metrics` on `:8080` returns `404`, so metrics need not be reachable wherever the archive is. The same HTTP timeouts apply. |
 | `CT_HTTP_TRUSTED_SOURCES` | empty (trust nobody) | Comma-separated IPs and/or CIDRs (IPv4 or IPv6) of reverse proxies whose `X-Forwarded-Host` and `X-Forwarded-Proto` headers are believed when building the URLs in `/logs.v3.json`. A bare IP means that one address. See [Running behind a reverse proxy](#running-behind-a-reverse-proxy). |
 
 #### S3 backend variables
@@ -228,6 +229,7 @@ where `s3.env` holds `CT_ARCHIVE_S3_ACCESS_KEY_ID=...` and `CT_ARCHIVE_S3_SECRET
 - `-h`, `--help`: Show help and exit
 - `-v`, `--verbose`: Also log successful (2xx) HTTP requests; by default only non-2xx requests are logged
 - `-d`, `--debug`: Enable debug logging (slog DEBUG level)
+- `-healthcheck`: GET `http://127.0.0.1:8080/logs.v3.json` and exit `0` if it answers `200` with a log list, `1` otherwise. The container image uses it as its `HEALTHCHECK`, since the image has no shell or curl
 
 ### Logging
 
@@ -491,12 +493,17 @@ compose*.yml, systemd/       # Container and quadlet examples
 - `make test`: Run tests
 - `make test-extended`: Run end-to-end tests in containers (needs Docker with compose, or `COMPOSE="podman compose"`). It starts the `compose-test.yml` stack (a single-node [Garage](https://garagehq.deuxfleurs.fr/) S3 server with the sample archive part uploaded with signed requests) plus a second `ct-archive-serve`, so two `ct-archive-serve` containers on the S3 backend (`CT_DATA_TILE_GZIP` on and off), and checks every asset type over HTTP: gzip data tiles (headers, `Content-Length`, CRC-checked gunzip against the original bytes, HEAD), the opt-out, hash tiles, issuers, `logs.v3.json`, 404s, and the S3 metrics. `KEEP=1` leaves the containers running; `BUILD=0` reuses an existing `ct-archive-serve:test` image. CI runs it as the `test-extended` job.
 - `make lint`: Run linters (requires `golangci-lint`)
-- `make security`: Run security checks (optionally uses `govulncheck` and `trivy` if installed)
+- `make security`: Run `govulncheck` and `trivy fs` (vulnerabilities, misconfigurations, secrets) on the source tree; fails if either tool is missing
+- `make security-image`: Build the container image and scan it with `trivy image`; fails on fixable HIGH/CRITICAL findings
+- `make fuzz`: Run each fuzz target (`FuzzParseRoute`, `FuzzLoadPartIndex`, `FuzzZipReaderEntries`) for `FUZZTIME` (default `30s`). Crashing inputs are saved under `internal/ct-archive-serve/testdata/fuzz/` and then run as regression tests with `go test`
 
 ### CI/CD
 
-- **GitHub Actions**: CI runs on `.github/workflows/ci.yml`
-- **Container Images**: Built and published to GHCR (`ghcr.io/colin-stubbs/ct-archive-serve`) on successful builds via `.github/workflows/image.yml`
+- **CI** (`.github/workflows/ci.yml`, pull requests and pushes to `dev`/`main`): tests with `-race` and a coverage floor, golangci-lint (gosec included), govulncheck, trivy on the source tree, a 30s run of each fuzz target, and a build, smoke test and trivy scan of the container image
+- **Container images** (`.github/workflows/image.yml`, pushes to `dev`/`main` and `v*` tags): the amd64 image is scanned with trivy first and nothing is pushed on fixable HIGH/CRITICAL findings; the multi-platform image is then pushed to GHCR (`ghcr.io/colin-stubbs/ct-archive-serve`) with SBOM and SLSA provenance attestations and signed with cosign (keyless). See [SECURITY.md](SECURITY.md) to verify
+- **Scheduled scans** (`.github/workflows/security.yml`, weekly): govulncheck, trivy on the source tree and on the published `latest` and `test` images, reported to code scanning
+- **CodeQL** (`.github/workflows/codeql.yml`) for Go and the workflows, and **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`)
+- **Dependabot** updates Go modules, workflow actions (pinned by commit SHA) and Dockerfile base images (pinned by digest), with PRs to `dev`
 
 ## Security
 
@@ -519,6 +526,7 @@ Strict path validation prevents directory traversal attacks:
 - **Percent-encoded attacks**: Any request path containing `%` characters is immediately rejected with `404`
 - **Directory traversal**: Any request path containing `..` is rejected with `404`
 - **Log name validation**: The `<log>` path segment is validated to reject empty strings, `.`, and `..`
+- **Control characters**: Any request path containing an ASCII control character (including NUL) or DEL is rejected with `404`
 - **EntryPath construction**: Zip entry paths are constructed from validated segments, never from raw user input
 
 ### Input Validation
@@ -560,7 +568,10 @@ See [Running behind a reverse proxy](#running-behind-a-reverse-proxy) for a work
 
 ### Container Security Defaults
 
+- **Minimal image**: The runtime image is distroless `static` (no shell, package manager or curl), pinned by digest
 - **Non-root user**: Container runs as `nobody/nogroup` by default
+- **Signed images**: Published images are signed with cosign and carry SBOM and provenance attestations; see [SECURITY.md](SECURITY.md)
+- **Metrics listener**: Set `CT_HTTP_METRICS_ADDR` to serve `/metrics` on a separate (for example internal-only) port instead of the public one
 - **Read-only mounts**: Archive directories should be mounted read-only (`:ro`)
 - **Port binding**: Listens on TCP/8080; operators can publish to host port 80 via `-p 80:8080`
 - **Init container**: The Garage init container used by `compose-test.yml` and `make test-extended` also runs as a non-root user

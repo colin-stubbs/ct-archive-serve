@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,7 @@ func TestParseFlags(t *testing.T) {
 		{[]string{"--verbose", "--debug"}, options{verbose: true, debug: true}, false},
 		{[]string{"-h"}, options{help: true}, false},
 		{[]string{"-help"}, options{help: true}, false},
+		{[]string{"-healthcheck"}, options{healthcheck: true}, false},
 		{[]string{"-x"}, options{}, true},
 		{[]string{"extra"}, options{}, true},
 	} {
@@ -246,5 +248,125 @@ func TestRun_StartupErrors(t *testing.T) {
 				t.Errorf("run() error = %v, want one mentioning %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// freeAddr returns a loopback address with a port that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// TestRun_MetricsAddr checks that CT_HTTP_METRICS_ADDR serves /metrics on its
+// own listener and hides it on the main one.
+func TestRun_MetricsAddr(t *testing.T) {
+	newTestArchive(t)
+	metricsAddr := freeAddr(t)
+	t.Setenv("CT_HTTP_METRICS_ADDR", metricsAddr)
+	base, stop := startRun(t)
+
+	if code, _, _ := get(t, base+"/metrics"); code != http.StatusNotFound {
+		t.Errorf("GET main /metrics = %d, want 404", code)
+	}
+	if code, _, body := get(t, base+"/logs.v3.json"); code != http.StatusOK || !strings.Contains(body, "log_list_timestamp") {
+		t.Errorf("GET main /logs.v3.json = %d", code)
+	}
+	code, _, body := get(t, "http://"+metricsAddr+"/metrics")
+	if code != http.StatusOK || !strings.Contains(body, "ct_archive_serve_archive_logs_discovered 1") {
+		t.Errorf("GET metrics listener /metrics = %d, body has logs_discovered: %v", code, strings.Contains(body, "logs_discovered"))
+	}
+	if code, _, _ := get(t, "http://"+metricsAddr+"/logs.v3.json"); code != http.StatusNotFound {
+		t.Errorf("GET metrics listener /logs.v3.json = %d, want 404", code)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("run() after cancel = %v, want nil", err)
+	}
+}
+
+// TestRun_MetricsAddrInUse checks that a busy metrics port is a startup error.
+func TestRun_MetricsAddrInUse(t *testing.T) {
+	newTestArchive(t)
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cerr := busy.Close(); cerr != nil {
+			t.Error(cerr)
+		}
+	})
+	t.Setenv("CT_HTTP_METRICS_ADDR", busy.Addr().String())
+	err = run(t.Context(), nil, io.Discard, io.Discard, "127.0.0.1:0", nil)
+	if err == nil || !strings.Contains(err.Error(), "CT_HTTP_METRICS_ADDR") {
+		t.Errorf("run() error = %v, want one naming CT_HTTP_METRICS_ADDR", err)
+	}
+}
+
+// TestRun_Healthcheck checks -healthcheck against a running server, and that
+// it fails when nothing listens.
+func TestRun_Healthcheck(t *testing.T) {
+	newTestArchive(t)
+	base, stop := startRun(t)
+	addr := strings.TrimPrefix(base, "http://")
+	if err := run(t.Context(), []string{"-healthcheck"}, io.Discard, io.Discard, addr, nil); err != nil {
+		t.Errorf("-healthcheck against a running server = %v, want nil", err)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), []string{"-healthcheck"}, io.Discard, io.Discard, addr, nil); err == nil {
+		t.Error("-healthcheck with no server = nil, want an error")
+	}
+}
+
+func TestHealthcheck_Responses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"log list", http.StatusOK, `{"log_list_timestamp":"x"}`, true},
+		{"not a log list", http.StatusOK, `hello`, false},
+		{"server error", http.StatusServiceUnavailable, `{"log_list_timestamp":"x"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				if _, err := io.WriteString(w, tc.body); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			if err := healthcheck(t.Context(), srv.URL+"/logs.v3.json"); (err == nil) != tc.ok {
+				t.Errorf("healthcheck() = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+	if err := healthcheck(t.Context(), "http://bad host/"); err == nil {
+		t.Error("healthcheck(bad URL) = nil, want an error")
+	}
+}
+
+func TestHealthcheckURL(t *testing.T) {
+	t.Parallel()
+	for addr, want := range map[string]string{
+		":8080":          "http://127.0.0.1:8080/logs.v3.json",
+		"127.0.0.1:1234": "http://127.0.0.1:1234/logs.v3.json",
+		"":               "http://127.0.0.1:8080/logs.v3.json",
+	} {
+		if got := healthcheckURL(addr); got != want {
+			t.Errorf("healthcheckURL(%q) = %q, want %q", addr, got, want)
+		}
 	}
 }

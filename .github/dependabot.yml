@@ -1,11 +1,35 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
+# Dependabot version updates. PRs target dev, where work lands before main.
+# (Dependabot security updates are a repository setting and always target
+# the default branch.)
 version: 2
 updates:
-  - package-ecosystem: "gomod" # See documentation for possible values
-    directory: "/" # Location of package manifests
+  - package-ecosystem: "gomod"
+    directory: "/"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  # Workflow actions are pinned by commit SHA; Dependabot updates the SHA and
+  # the version comment together.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Base images in Dockerfile and tests/extended/Dockerfile.garage-init,
+  # pinned by digest.
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+      - "/tests/extended"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+

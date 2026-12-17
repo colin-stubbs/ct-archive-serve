@@ -1,3 +1,16 @@
+* 2026-12-17 - Security testing: image scanning, signing, fuzzing, CodeQL, Scorecard
+
+- Container image: the runtime stage is now distroless `static-debian13` (no shell, package manager or curl) instead of `debian:trixie-slim` with curl, still running as `65534:65534`. Base images are pinned by digest. The `HEALTHCHECK` runs the new `-healthcheck` flag, which GETs `http://127.0.0.1:8080/logs.v3.json` and exits 0 on a 200 log list
+- New `CT_HTTP_METRICS_ADDR` (`host:port`): serve `/metrics` on its own listener instead of `:8080`, where it then returns 404. Unset keeps the old behaviour. Either listener failing stops the server
+- Request paths containing ASCII control characters or DEL now return 404 (`/\x00/log.v3.json` was routed as log `"\x00"`, found by the new route fuzzer; harmless since such logs never exist, and net/http rejects most of them first)
+- Fuzzing: new `FuzzParseRoute` (accepted routes have no `..`, `%`, control characters or slashes in the log name) and `FuzzZipReaderEntries` (stat, read, inflate and gzip passthrough of every entry of a hostile zip part stay within `maxEntryBytes` and their declared length). `make fuzz` runs all three fuzz targets; CI runs each for 30s
+- CI: pushes to `dev` also run CI; new `image-scan` job builds the image, smoke-tests `-healthcheck` in it, and fails on fixable HIGH/CRITICAL trivy findings; golangci-lint pinned to v2.16.0; every action pinned by commit SHA
+- image.yml: scans the amd64 image with trivy before pushing, pushes with SBOM and `provenance: mode=max` attestations, and signs the pushed digest with cosign keyless signing (see SECURITY.md to verify)
+- New workflows: `security.yml` (weekly govulncheck, trivy on the source tree and on the published `latest`/`test` images, SARIF to code scanning), `codeql.yml` (Go and Actions), `scorecard.yml` (OpenSSF Scorecard)
+- Dependabot also updates GitHub Actions and Dockerfile base images, groups updates, and targets `dev`
+- Makefile: `make security` no longer passes when trivy is missing (the `exit 1` was inside the echo's quotes); new `make security-image` and `make fuzz`
+- New SECURITY.md: private vulnerability reporting, supported versions, scope, and how to verify image signatures and SBOMs
+
 * 2026-12-17 - Unit test coverage from 80% to 90%, and the bugs the new tests found
 
 - Request metrics were never recorded: `ct_archive_serve_http_log_requests_total`, `..._log_request_duration_seconds`, `..._loglistv3_json_requests_total` and `..._loglistv3_json_request_duration_seconds` were registered but always read 0. `Server.ServeHTTP` now records them (all statuses, 405 included). The `log` label is only set for logs in the archive index, so made-up log names in URLs create no series
