@@ -339,6 +339,7 @@ A user has a directory containing multiple archived logs under `CT_ARCHIVE_PATH`
       - `ct_archive_serve_s3_request_duration_seconds` (histogram, labeled by `op`): S3 request duration; for `get`, until the response headers. MUST use Prometheus default buckets.
       - `ct_archive_serve_s3_bytes_read_total` (counter): Bytes read from S3 object bodies.
       - The S3 metrics are exposed for both backends, and stay at zero for `local`.
+      - `ct_archive_serve_build_info` (gauge, labeled by `version`): Always `1`; `version` is the version the binary was built as (the same string `-version` prints).
   - **Metric types**: Metrics MUST use appropriate Prometheus metric types:
     - **Counters** for cumulative totals (request counts, evictions, integrity check results)
     - **Histograms** for request durations (with Prometheus default buckets)

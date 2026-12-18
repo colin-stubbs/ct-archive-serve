@@ -54,3 +54,7 @@ archive/
 
 # don't include profile results
 *.prof
+
+# Release workflow output
+/dist/
+/build/

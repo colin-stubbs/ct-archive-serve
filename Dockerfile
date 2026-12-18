@@ -16,7 +16,11 @@ COPY internal/ ./internal/
 
 ENV CGO_ENABLED=0
 
-RUN go build -trimpath -ldflags="-s -w" -o /out/ct-archive-serve ./cmd/ct-archive-serve && \
+# Version reported by -version, the startup log and ct_archive_serve_build_info.
+# image.yml passes the release tag (v1.2.3) or <branch>-<commit>.
+ARG VERSION=""
+
+RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ct-archive-serve ./cmd/ct-archive-serve && \
   mkdir -p /out/archive
 
 # Runtime: distroless static (no shell, package manager or curl), so the
