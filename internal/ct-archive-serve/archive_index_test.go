@@ -1,7 +1,7 @@
 package ctarchiveserve
 
 import (
-	"fmt"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,7 +28,7 @@ func TestBuildArchiveSnapshot_DiscoversLogsAndZipParts(t *testing.T) {
 		ArchiveFolderPrefix: "ct_",
 	}
 
-	snap, err := buildArchiveSnapshot(cfg, os.ReadDir, nil, nil)
+	snap, err := buildArchiveSnapshot(t.Context(), cfg, NewLocalPartLister(root, cfg.ArchiveFolderPrefix), nil, nil)
 	if err != nil {
 		t.Fatalf("buildArchiveSnapshot() error = %v", err)
 	}
@@ -72,18 +72,39 @@ func TestBuildArchiveSnapshot_LogCollisionFails(t *testing.T) {
 		ArchiveFolderPrefix: "ct_",
 	}
 
-	dupReadDir := func(path string) ([]os.DirEntry, error) {
-		ents, err := os.ReadDir(path)
-		if err != nil {
-			return nil, fmt.Errorf("read directory: %w", err)
-		}
-		// Return the same directory entry twice to force a collision code path.
-		return append(ents, ents...), nil
-	}
+	// Return the same folder twice to force a collision code path.
+	dup := dupLister{NewLocalPartLister(root, cfg.ArchiveFolderPrefix)}
 
-	_, err := buildArchiveSnapshot(cfg, dupReadDir, nil, nil)
+	_, err := buildArchiveSnapshot(t.Context(), cfg, dup, nil, nil)
 	if err == nil {
 		t.Fatalf("buildArchiveSnapshot() error = nil, want non-nil")
+	}
+}
+
+type dupLister struct{ PartLister }
+
+func (d dupLister) ListFolders(ctx context.Context) ([]ArchiveFolder, error) {
+	fs, err := d.PartLister.ListFolders(ctx)
+	return append(fs, fs...), err
+}
+
+// TestBuildArchiveSnapshot_LogNamePrefix checks that LogNamePrefix maps bucket
+// folder names (e.g. "gouda2025h2") to the served log names ("ipng_gouda2025h2").
+func TestBuildArchiveSnapshot_LogNamePrefix(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "gouda2025h2"))
+	mustWriteFile(t, filepath.Join(root, "gouda2025h2", "000.zip"), []byte("x"))
+
+	cfg := Config{ArchiveFolderPrefix: "", LogNamePrefix: "ipng_"}
+	snap, err := buildArchiveSnapshot(t.Context(), cfg, NewLocalPartLister(root, ""), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, ok := snap.Logs["ipng_gouda2025h2"]
+	if !ok || l.FolderName != "gouda2025h2" || len(l.ZipParts) != 1 {
+		t.Fatalf("Logs = %+v, want ipng_gouda2025h2 from folder gouda2025h2", snap.Logs)
 	}
 }
 

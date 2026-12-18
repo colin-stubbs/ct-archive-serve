@@ -1,0 +1,89 @@
+---
+# Manual test / example: ct-archive-serve serving archives from S3.
+#
+# Starts a throwaway single-node Garage (https://garagehq.deuxfleurs.fr/) S3
+# server, uploads archive parts to it with signed requests, and runs
+# ct-archive-serve with CT_ARCHIVE_BACKEND=s3 reading them back.
+#
+#   docker compose -f compose-test.yml up --build
+#   curl -sI http://127.0.0.1:8080/extended_sample/tile/data/000
+#   curl -s  http://127.0.0.1:8080/logs.v3.json
+#   docker compose -f compose-test.yml down -v
+#
+# By default it uploads the small sample part in tests/extended/sample-archive
+# (log "extended_sample"). To serve your own archive from S3 instead, point
+# CT_TEST_ARCHIVE_DIR at a directory laid out like CT_ARCHIVE_PATH
+# (ct_<log>/000.zip, 001.zip, ...); every part is uploaded at startup:
+#
+#   CT_TEST_ARCHIVE_DIR=/var/log/ct/archive docker compose -f compose-test.yml up --build
+#
+# The credentials below are fixed test values for a server bound to
+# 127.0.0.1. Do not reuse them, or this setup, for anything real.
+# make test-extended runs its end-to-end tests against this stack.
+name: ct-archive-serve-test
+
+x-s3-env: &s3-env
+  CT_ARCHIVE_S3_BUCKET: ct-archive-test
+  CT_ARCHIVE_S3_PREFIX: archive
+  CT_ARCHIVE_S3_REGION: garage
+  # Garage key IDs are GK followed by 24 hex digits.
+  CT_ARCHIVE_S3_ACCESS_KEY_ID: GK0123456789abcdef01234567
+  CT_ARCHIVE_S3_SECRET_ACCESS_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+services:
+  garage:
+    image: ${GARAGE_IMAGE:-docker.io/dxflrs/garage:v2.6.0}
+    volumes:
+      - ./tests/extended/garage.toml:/etc/garage.toml:ro
+      # Metadata and data must live (and be removed) together: Garage refuses
+      # to start with existing metadata but an empty data directory.
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    ports:
+      # S3 API, for inspecting the bucket with any S3 client.
+      - "127.0.0.1:${GARAGE_PORT:-3900}:3900"
+
+  # Configures Garage (layout, bucket, key) and uploads the archive parts,
+  # then exits. Shares garage's network namespace to reach its RPC port, and
+  # its metadata (read-only) for the node key the garage CLI connects with.
+  garage-init:
+    build:
+      context: .
+      dockerfile: tests/extended/Dockerfile.garage-init
+      args:
+        GARAGE_IMAGE: ${GARAGE_IMAGE:-docker.io/dxflrs/garage:v2.6.0}
+    image: ct-archive-serve-garage-init:test
+    network_mode: service:garage
+    depends_on:
+      - garage
+    environment:
+      <<: *s3-env
+      GARAGE_INIT_DECOYS: ${GARAGE_INIT_DECOYS:-0}
+    volumes:
+      - ./tests/extended/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta:ro
+      - ${CT_TEST_ARCHIVE_DIR:-./tests/extended/sample-archive}:/archive:ro
+
+  ct-archive-serve:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${CT_ARCHIVE_SERVE_TEST_IMAGE:-ct-archive-serve:test}
+    depends_on:
+      garage-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *s3-env
+      CT_ARCHIVE_BACKEND: s3
+      CT_ARCHIVE_S3_ENDPOINT: http://garage:3900
+      CT_ARCHIVE_S3_PATH_STYLE: "true"
+      CT_ARCHIVE_S3_TIMEOUT: 5s
+      CT_ARCHIVE_REFRESH_INTERVAL: 30s
+      CT_LOGLISTV3_JSON_REFRESH_INTERVAL: 30s
+      CT_DATA_TILE_GZIP: ${CT_DATA_TILE_GZIP:-true}
+    ports:
+      - "127.0.0.1:${CT_TEST_PORT:-8080}:8080"
+
+volumes:
+  garage-meta:
+  garage-data:

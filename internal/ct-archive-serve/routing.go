@@ -57,6 +57,11 @@ func ParseRoute(path string) (Route, bool) {
 	if strings.Contains(path, "..") {
 		return Route{}, false
 	}
+	// No real route has control characters, and net/http normally rejects
+	// them before they get here; refuse them anyway (found by FuzzParseRoute).
+	if strings.ContainsFunc(path, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return Route{}, false
+	}
 
 	switch path {
 	case "/logs.v3.json":

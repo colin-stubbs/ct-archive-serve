@@ -11,7 +11,8 @@ volumes:
 
 services:
   ct-archive-serve:
-    image: ghcr.io/colin-stubbs/ct-archive-serve:latest
+    # IMAGE_TAG=test runs the build of the dev branch (see README "Image tags")
+    image: ghcr.io/colin-stubbs/ct-archive-serve:${IMAGE_TAG:-latest}
 
     ports:
       # Default: expose container port 8080 on host 8080.
@@ -51,15 +52,44 @@ services:
       # Zip Cache Configuration
       # ============================================================================
       
-      # Maximum number of open zip parts to cache (default: 256)
-      # Higher values improve performance for hot zip parts but increase memory usage
-      # Operators with very large working sets may increase this value
-      #- CT_ZIP_CACHE_MAX_OPEN=256
+      # Maximum number of open zip parts to cache (default: 2048)
+      # Each keeps an index of its central directory (about 8 MB for a full part)
+      #- CT_ZIP_CACHE_MAX_OPEN=2048
+
+      # Maximum concurrent central directory loads (default: 64)
+      #- CT_ZIP_CACHE_MAX_CONCURRENT_OPENS=64
+
+      # Memory for cached entry contents in bytes (default: 268435456, 256 MiB; 0 disables)
+      #- CT_ENTRY_CACHE_MAX_BYTES=268435456
       
       # TTL for failed zip integrity checks (default: 5m)
       # Failed zip parts are re-tested after this interval
       # Format: Go duration (e.g., 5m, 1m, 10m)
       #- CT_ZIP_INTEGRITY_FAIL_TTL=5m
+
+      # Serve Deflate data tiles gzip-encoded straight from the zip (default: true)
+      # Set to false to inflate data tiles and send them uncompressed
+      #- CT_DATA_TILE_GZIP=true
+
+      # ============================================================================
+      # S3 Backend (optional): read zip parts from a bucket instead of
+      # CT_ARCHIVE_PATH, as objects <prefix>/<folder>/NNN.zip. See README.md
+      # "S3 Backend"; compose-test.yml is a working example against Garage.
+      # Prefer an env file (env_file:) for the credentials.
+      # ============================================================================
+      #- CT_ARCHIVE_BACKEND=s3
+      #- CT_ARCHIVE_S3_ENDPOINT=https://s3.example.net
+      #- CT_ARCHIVE_S3_BUCKET=ct-archive
+      #- CT_ARCHIVE_S3_PREFIX=
+      #- CT_ARCHIVE_S3_REGION=
+      #- CT_ARCHIVE_S3_ACCESS_KEY_ID=
+      #- CT_ARCHIVE_S3_SECRET_ACCESS_KEY=
+      #- CT_ARCHIVE_S3_PATH_STYLE=true
+      #- CT_ARCHIVE_S3_MAX_CONNS=256
+      #- CT_ARCHIVE_S3_TIMEOUT=10s
+      #- CT_ARCHIVE_S3_MAX_RETRIES=3
+      #- CT_ARCHIVE_S3_LIST_TIMEOUT=5m
+      #- CT_ARCHIVE_S3_LOG_PREFIX=
 
       # ============================================================================
       # HTTP Server Configuration
@@ -77,9 +107,9 @@ services:
       # Must be > 0
       #- CT_HTTP_MAX_HEADER_BYTES=8192
       
-      # Maximum time to write response (default: 0, disabled)
+      # Maximum time to write response (default: 60s)
       # Format: Go duration (e.g., 30s, 1m, 0 to disable)
-      #- CT_HTTP_WRITE_TIMEOUT=0
+      #- CT_HTTP_WRITE_TIMEOUT=60s
       
       # Maximum time to read request body (default: 0, disabled)
       # Format: Go duration (e.g., 30s, 1m, 0 to disable)
@@ -93,7 +123,9 @@ services:
       # If set, X-Forwarded-Host and X-Forwarded-Proto are trusted when request
       # source IP matches. If unset or empty, X-Forwarded-* headers are ignored.
       # Format: comma-separated IPs or CIDRs (e.g., 127.0.0.1/32,10.0.0.0/8)
-      # Recommended when running behind a reverse proxy (nginx, traefik, etc.)
+      # Recommended when running behind a reverse proxy (nginx, traefik, etc.) so
+      # /logs.v3.json advertises the public hostname and scheme; use the proxy's
+      # address as ct-archive-serve sees it. See README.md "Running behind a reverse proxy".
       #- CT_HTTP_TRUSTED_SOURCES=127.0.0.1/32
       #- CT_HTTP_TRUSTED_SOURCES=192.168.1.0/24
       #- CT_HTTP_TRUSTED_SOURCES=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12

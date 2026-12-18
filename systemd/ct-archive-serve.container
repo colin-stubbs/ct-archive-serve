@@ -1,5 +1,6 @@
 # ct-archive-serve.container
 [Container]
+# :latest is built from main, :test from dev (see README "Image tags")
 Image=ghcr.io/colin-stubbs/ct-archive-serve:latest
 
 # explicitly define hostname to avoid "systemd-ct-archive-serve" being used
@@ -17,6 +18,16 @@ Volume=/home/nobody/download:/var/log/ct/archive:ro
 
 # adjust as required,
 #Environment="TZ=Australia/Brisbane"
+
+# optional: serve zip parts from an S3 bucket instead of the volume above (see README.md "S3 Backend"),
+# keep the credentials in an environment file readable only by the service user:
+#Environment="CT_ARCHIVE_BACKEND=s3"
+#Environment="CT_ARCHIVE_S3_ENDPOINT=https://s3.example.net"
+#Environment="CT_ARCHIVE_S3_BUCKET=ct-archive"
+#Environment="CT_ARCHIVE_S3_PREFIX="
+#Environment="CT_ARCHIVE_S3_REGION="
+# s3.env holds CT_ARCHIVE_S3_ACCESS_KEY_ID=... and CT_ARCHIVE_S3_SECRET_ACCESS_KEY=...
+#EnvironmentFile=/home/nobody/etc/ct-archive-serve/s3.env
 
 # make ct-archive-serve HTTP service accessible via loopback only, using port 8080/tcp
 PublishPort=127.0.0.1:8080:8080/tcp

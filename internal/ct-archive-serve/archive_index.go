@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,8 +35,8 @@ type ArchiveLog struct {
 //
 // The request hot path MUST consult this in-memory snapshot and MUST NOT rescan disk.
 type ArchiveIndex struct {
-	cfg     Config
-	readDir func(string) ([]os.DirEntry, error)
+	cfg    Config
+	lister PartLister
 
 	logger  *slog.Logger
 	metrics *Metrics
@@ -51,18 +48,25 @@ type ArchiveIndex struct {
 	refreshMu sync.Mutex
 }
 
+// NewArchiveIndex builds an ArchiveIndex over the local directory cfg.ArchivePath.
 func NewArchiveIndex(cfg Config, logger *slog.Logger, metrics *Metrics) (*ArchiveIndex, error) {
+	return NewArchiveIndexWithLister(cfg, NewLocalPartLister(cfg.ArchivePath, cfg.ArchiveFolderPrefix), logger, metrics)
+}
+
+// NewArchiveIndexWithLister builds an ArchiveIndex whose folders and parts are
+// discovered through lister.
+func NewArchiveIndexWithLister(cfg Config, lister PartLister, logger *slog.Logger, metrics *Metrics) (*ArchiveIndex, error) {
 	ai := &ArchiveIndex{
 		cfg:     cfg,
-		readDir: os.ReadDir,
+		lister:  lister,
 		logger:  logger,
 		metrics: metrics,
 	}
 
 	if logger != nil {
-		logger.Debug("Building initial archive snapshot", "archive_path", cfg.ArchivePath, "folder_pattern", cfg.ArchiveFolderPrefix+"*")
+		logger.Debug("Building initial archive snapshot", "archive", lister, "folder_pattern", cfg.ArchiveFolderPrefix+"*")
 	}
-	snap, err := buildArchiveSnapshot(cfg, ai.readDir, logger, nil)
+	snap, err := buildArchiveSnapshot(context.Background(), cfg, lister, logger, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +225,7 @@ func (ai *ArchiveIndex) refreshOnce() {
 		}
 	}
 
-	snap, err := buildArchiveSnapshot(ai.cfg, ai.readDir, ai.logger, prevSnap)
+	snap, err := buildArchiveSnapshot(context.Background(), ai.cfg, ai.lister, ai.logger, prevSnap)
 	if err != nil {
 		if ai.logger != nil {
 			ai.logger.Error("archive refresh failed", "error", err)
@@ -244,56 +248,42 @@ func (ai *ArchiveIndex) updateResourceMetrics(snap ArchiveSnapshot) {
 	ai.metrics.SetArchiveDiscovered(logCount, zipPartCount)
 }
 
-func buildArchiveSnapshot(cfg Config, readDir func(string) ([]os.DirEntry, error), logger *slog.Logger, prevSnap *ArchiveSnapshot) (ArchiveSnapshot, error) {
-	if readDir == nil {
-		readDir = os.ReadDir
-	}
-
-	entries, err := readDir(cfg.ArchivePath)
+func buildArchiveSnapshot(ctx context.Context, cfg Config, lister PartLister, logger *slog.Logger, prevSnap *ArchiveSnapshot) (ArchiveSnapshot, error) {
+	folders, err := lister.ListFolders(ctx)
 	if err != nil {
-		return ArchiveSnapshot{}, fmt.Errorf("read archive path: %w", err)
+		return ArchiveSnapshot{}, fmt.Errorf("list archive folders: %w", err)
 	}
 
 	if logger != nil {
-		logger.Debug("Scanning archive directory", "path", cfg.ArchivePath, "entry_count", len(entries))
+		logger.Debug("Scanning archive", "archive", lister, "folder_count", len(folders))
 	}
 
 	now := time.Now()
 	logs := make(map[string]ArchiveLog)
 	discoveredCount := 0
-	for _, ent := range entries {
-		if !ent.IsDir() {
-			continue
-		}
-
-		folderName := ent.Name()
+	for _, folder := range folders {
+		folderName := folder.Name
 		if cfg.ArchiveFolderPrefix != "" && !strings.HasPrefix(folderName, cfg.ArchiveFolderPrefix) {
 			if logger != nil {
-				logger.Debug("Skipping directory (doesn't match pattern)", "folder", folderName, "pattern", cfg.ArchiveFolderPrefix+"*")
+				logger.Debug("Skipping folder (doesn't match pattern)", "folder", folderName, "pattern", cfg.ArchiveFolderPrefix+"*")
 			}
 			continue
 		}
 
-		logName := strings.TrimPrefix(folderName, cfg.ArchiveFolderPrefix)
-		if logName == "" {
+		trimmed := strings.TrimPrefix(folderName, cfg.ArchiveFolderPrefix)
+		if trimmed == "" {
 			// Empty <log> is not meaningful; ignore.
 			continue
 		}
+		logName := cfg.LogNamePrefix + trimmed
 
 		if prev, ok := logs[logName]; ok {
 			return ArchiveSnapshot{}, fmt.Errorf("archive folder collision for log %q: %q and %q", logName, prev.FolderName, folderName)
 		}
 
-		folderPath := filepath.Join(cfg.ArchivePath, folderName)
+		zipParts := folder.Parts
 		if logger != nil {
-			logger.Debug("Discovering zip parts", "log", logName, "folder", folderPath)
-		}
-		zipParts, err := discoverZipParts(folderPath, logger)
-		if err != nil {
-			return ArchiveSnapshot{}, fmt.Errorf("discover zip parts for %q: %w", folderName, err)
-		}
-		if logger != nil {
-			logger.Debug("Discovered zip parts", "log", logName, "zip_parts", zipParts)
+			logger.Debug("Discovered zip parts", "log", logName, "folder", folder.Path, "zip_parts", zipParts)
 		}
 
 		// Determine FirstDiscovered timestamp:
@@ -303,32 +293,21 @@ func buildArchiveSnapshot(cfg Config, readDir func(string) ([]os.DirEntry, error
 		var firstDiscovered time.Time
 		if prevSnap != nil {
 			if prevLog, ok := prevSnap.Logs[logName]; ok {
-				// Log existed before, preserve its discovery timestamp
 				firstDiscovered = prevLog.FirstDiscovered
 			}
 		}
-		// If this is a new log and has 000.zip, set discovery timestamp
-		if firstDiscovered.IsZero() {
-			has000Zip := false
-			for _, zp := range zipParts {
-				if zp == 0 {
-					has000Zip = true
-					break
-				}
-			}
-			if has000Zip {
-				firstDiscovered = now
-				if logger != nil {
-					logger.Debug("New log discovered with 000.zip", "log", logName, "discovered_at", firstDiscovered)
-				}
+		if firstDiscovered.IsZero() && len(zipParts) > 0 && zipParts[0] == 0 {
+			firstDiscovered = now
+			if logger != nil {
+				logger.Debug("New log discovered with 000.zip", "log", logName, "discovered_at", firstDiscovered)
 			}
 		}
 
 		logs[logName] = ArchiveLog{
-			Log:            logName,
-			FolderName:     folderName,
-			FolderPath:     folderPath,
-			ZipParts:       zipParts,
+			Log:             logName,
+			FolderName:      folderName,
+			FolderPath:      folder.Path,
+			ZipParts:        zipParts,
 			FirstDiscovered: firstDiscovered,
 		}
 		discoveredCount++
@@ -340,40 +319,3 @@ func buildArchiveSnapshot(cfg Config, readDir func(string) ([]os.DirEntry, error
 
 	return ArchiveSnapshot{Logs: logs}, nil
 }
-
-func discoverZipParts(folderPath string, logger *slog.Logger) ([]int, error) {
-	ents, err := os.ReadDir(folderPath)
-	if err != nil {
-		return nil, fmt.Errorf("read zip parts directory: %w", err)
-	}
-
-	var out []int
-	for _, ent := range ents {
-		if ent.IsDir() {
-			continue
-		}
-		name := ent.Name()
-		if len(name) != len("000.zip") || !strings.HasSuffix(name, ".zip") {
-			continue
-		}
-		prefix := name[:3]
-		if name[3:] != ".zip" {
-			continue
-		}
-		if prefix[0] < '0' || prefix[0] > '9' || prefix[1] < '0' || prefix[1] > '9' || prefix[2] < '0' || prefix[2] > '9' {
-			continue
-		}
-		n, err := strconv.Atoi(prefix)
-		if err != nil {
-			continue
-		}
-		out = append(out, n)
-		if logger != nil {
-			logger.Debug("Found zip part", "zip_file", name, "index", n, "folder", folderPath)
-		}
-	}
-
-	sort.Ints(out)
-	return out, nil
-}
-

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 )
 
 // BenchmarkZipReader_OpenEntry benchmarks zip entry opening performance.
@@ -29,12 +28,12 @@ func BenchmarkZipReader_OpenEntry(b *testing.B) {
 		"test.txt": make([]byte, 1024*1024), // 1MB entry
 	})
 
-	zic := NewZipIntegrityCache(5*time.Minute, time.Now, nil, nil)
+	zic := newTestPartCache(nil)
 	zr := NewZipReader(zic)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rc, err := zr.OpenEntry(zipPath, "test.txt")
+		rc, err := zr.OpenEntry(b.Context(), zipPath, "test.txt")
 		if err != nil {
 			b.Fatalf("OpenEntry() error = %v", err)
 		}
@@ -42,13 +41,13 @@ func BenchmarkZipReader_OpenEntry(b *testing.B) {
 	}
 }
 
-// BenchmarkZipPartCache_Get benchmarks zip part cache performance.
+// BenchmarkPartCache_Get benchmarks zip part cache performance.
 //
 // This benchmark simulates a large working set (many distinct zip parts)
 // to verify that cache eviction and lookup remain efficient.
-func BenchmarkZipPartCache_Get(b *testing.B) {
+func BenchmarkPartCache_Get(b *testing.B) {
 	root := b.TempDir()
-	cache := NewZipPartCache(100, nil, 0)
+	cache := NewPartCache(NewLocalPartStore(), PartCacheOptions{MaxOpen: 100})
 
 	// Create many zip files to simulate large working set
 	zipFiles := make([]string, 200)
@@ -63,7 +62,7 @@ func BenchmarkZipPartCache_Get(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		zipPath := zipFiles[i%len(zipFiles)]
-		entry, err := cache.Get(zipPath)
+		entry, err := acquireRelease(b, cache, zipPath)
 		if err != nil {
 			b.Fatalf("Get() error = %v", err)
 		}
@@ -71,11 +70,11 @@ func BenchmarkZipPartCache_Get(b *testing.B) {
 	}
 }
 
-// BenchmarkZipPartCache_ConcurrentContention benchmarks cache performance under
+// BenchmarkPartCache_ConcurrentContention benchmarks cache performance under
 // concurrent access from many goroutines (simulating 45+ simultaneous log downloads).
-func BenchmarkZipPartCache_ConcurrentContention(b *testing.B) {
+func BenchmarkPartCache_ConcurrentContention(b *testing.B) {
 	root := b.TempDir()
-	cache := NewZipPartCache(2048, nil, 0)
+	cache := NewPartCache(NewLocalPartStore(), PartCacheOptions{MaxOpen: 2048})
 
 	// Create zip files simulating 45 logs with 3 parts each.
 	const numLogs = 45
@@ -94,7 +93,7 @@ func BenchmarkZipPartCache_ConcurrentContention(b *testing.B) {
 
 	// Warm cache.
 	for _, p := range zipPaths {
-		if _, err := cache.Get(p); err != nil {
+		if _, err := acquireRelease(b, cache, p); err != nil {
 			b.Fatalf("warm Get(%q) error = %v", p, err)
 		}
 	}
@@ -104,7 +103,7 @@ func BenchmarkZipPartCache_ConcurrentContention(b *testing.B) {
 		i := 0
 		for pb.Next() {
 			p := zipPaths[i%len(zipPaths)]
-			entry, err := cache.Get(p)
+			entry, err := acquireRelease(b, cache, p)
 			if err != nil {
 				b.Fatalf("Get() error = %v", err)
 			}
@@ -147,6 +146,18 @@ func BenchmarkEntryContentCache_ConcurrentContention(b *testing.B) {
 	})
 }
 
+// acquireRelease acquires path from cache and releases it right away, as a
+// request that finds the part cached does.
+func acquireRelease(b *testing.B, cache *PartCache, path string) (*PartIndex, error) {
+	b.Helper()
+	h, err := cache.Acquire(b.Context(), path)
+	if err != nil {
+		return nil, err
+	}
+	h.Release()
+	return h.Index, nil
+}
+
 // createZipForBench is a helper to create zip files for benchmarks.
 func createZipForBench(b *testing.B, path string, files map[string][]byte) {
 	b.Helper()
@@ -173,11 +184,11 @@ func createZipForBench(b *testing.B, path string, files map[string][]byte) {
 	}
 }
 
-// BenchmarkZipPartCache_GetParallel_GOMAXPROCS benchmarks sharded cache scaling
+// BenchmarkPartCache_GetParallel_GOMAXPROCS benchmarks sharded cache scaling
 // across increasing goroutine counts to verify contention reduction.
-func BenchmarkZipPartCache_GetParallel_GOMAXPROCS(b *testing.B) {
+func BenchmarkPartCache_GetParallel_GOMAXPROCS(b *testing.B) {
 	root := b.TempDir()
-	cache := NewZipPartCache(2048, nil, 0)
+	cache := NewPartCache(NewLocalPartStore(), PartCacheOptions{MaxOpen: 2048})
 
 	const numFiles = 100
 	zipPaths := make([]string, numFiles)
@@ -191,7 +202,7 @@ func BenchmarkZipPartCache_GetParallel_GOMAXPROCS(b *testing.B) {
 
 	// Warm cache.
 	for _, p := range zipPaths {
-		if _, err := cache.Get(p); err != nil {
+		if _, err := acquireRelease(b, cache, p); err != nil {
 			b.Fatalf("warm Get(%q) error = %v", p, err)
 		}
 	}
@@ -210,7 +221,7 @@ func BenchmarkZipPartCache_GetParallel_GOMAXPROCS(b *testing.B) {
 					defer wg.Done()
 					for i := 0; i < perG; i++ {
 						p := zipPaths[(gid*perG+i)%numFiles]
-						entry, err := cache.Get(p)
+						entry, err := acquireRelease(b, cache, p)
 						if err != nil {
 							b.Errorf("Get() error = %v", err)
 							return

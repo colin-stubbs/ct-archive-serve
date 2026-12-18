@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - dev
 
 permissions:
   contents: read
@@ -15,26 +16,44 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: "1.25.7"
+          go-version: "1.27.5"
 
       - name: Test
         run: go test ./...
 
-      - name: Test (race detector)
-        run: go test -race ./...
+      - name: Test (race detector, coverage)
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage floor
+        # Fails if total statement coverage drops below COVERAGE_MIN percent.
+        env:
+          COVERAGE_MIN: "85"
+        run: |
+          go tool cover -func=coverage.out | tail -n 1
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $NF); print $NF}')
+          awk -v t="$total" -v min="$COVERAGE_MIN" 'BEGIN { if (t + 0 < min + 0) { printf "coverage %.1f%% is below the %s%% floor\n", t, min; exit 1 } }'
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 30
 
       - name: Lint
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
         with:
-          version: latest
+          # Pinned so a new release cannot fail CI unannounced; bump deliberately.
+          version: v2.16.0
 
       - name: Upload lint results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: lint-results
@@ -48,7 +67,7 @@ jobs:
           govulncheck ./...
 
       - name: Upload govulncheck results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: govulncheck-results
@@ -56,7 +75,7 @@ jobs:
           retention-days: 30
 
       - name: Vulnerability scan (trivy)
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -68,10 +87,117 @@ jobs:
           format: json
           output: trivy-results.json
 
+      - name: Show trivy findings
+        # The scan above writes JSON to an artifact; print the findings in the
+        # log too, so a failure can be read without downloading it.
+        if: failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+
       - name: Upload trivy results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: trivy-results
           path: trivy-results.json
           retention-days: 30
+
+  fuzz:
+    # A short run of every fuzz target. The checked-in corpus under
+    # internal/ct-archive-serve/testdata/fuzz also runs as plain tests above.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+
+      - name: Fuzz
+        run: make fuzz FUZZTIME=30s
+
+      - name: Upload crashers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: fuzz-crashers
+          path: internal/ct-archive-serve/testdata/fuzz
+          retention-days: 30
+
+  image-scan:
+    # Build the runtime image as image.yml publishes it (amd64) and fail on
+    # fixable HIGH/CRITICAL vulnerabilities, secrets or misconfigurations in
+    # it, so a Dockerfile change is checked before it is merged.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Pull Docker Hub images through mirror.gcr.io
+        # See test-extended: Docker Hub rate-limits these runners.
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+
+      - name: Build image
+        run: docker build -t ct-archive-serve:scan .
+
+      - name: Smoke test the image
+        # distroless has no shell: check the binary starts and its own
+        # -healthcheck flag works inside the image.
+        run: |
+          mkdir -p /tmp/archive
+          docker run -d --name ctas -v /tmp/archive:/var/log/ct/archive:ro ct-archive-serve:scan
+          for i in $(seq 1 30); do
+            if docker exec ctas /ct-archive-serve -healthcheck; then exit 0; fi
+            sleep 1
+          done
+          docker logs ctas
+          exit 1
+
+      - name: Scan image (trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ct-archive-serve:scan
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+  test-extended:
+    # End-to-end: ct-archive-serve containers on a Garage S3 backend.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+
+      - name: Pull Docker Hub images through mirror.gcr.io
+        # Docker Hub has answered this runner's IPs with 401 and then 429 "too
+        # many failed login attempts"; Google's mirror serves the same images.
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+
+      - name: Extended tests (Garage S3 backend)
+        run: make test-extended

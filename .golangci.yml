@@ -1,6 +1,6 @@
 ---
 # golangci-lint configuration for ct-archive-serve
-# Intended for Go 1.25.7+.
+# Intended for Go 1.27.5+.
 # Focus: Security, correctness, and maintainability
 
 version: "2"

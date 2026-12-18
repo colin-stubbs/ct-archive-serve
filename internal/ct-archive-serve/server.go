@@ -1,6 +1,7 @@
 package ctarchiveserve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,11 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // copyBufPool is a sync.Pool for reusable 32KB buffers used with io.CopyBuffer.
@@ -88,12 +88,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Allow", "GET, HEAD")
 		rw.statusCode = http.StatusMethodNotAllowed
 		http.Error(rw, "Method Not Allowed", http.StatusMethodNotAllowed)
-		s.logRequest(r, route, rw.statusCode, time.Since(start))
+		elapsed := time.Since(start)
+		s.observeRequest(route, elapsed)
+		s.logRequest(r, route, rw.statusCode, elapsed)
 		return
 	}
 
 	switch route.Kind {
 	case RouteMetrics:
+		if s.cfg.HTTPMetricsAddr != "" {
+			// Served on its own listener (CT_HTTP_METRICS_ADDR) instead.
+			http.NotFound(rw, r)
+			break
+		}
 		s.handleMetrics(rw, r)
 	case RouteLogListV3JSON:
 		s.handleLogListV3JSON(rw, r)
@@ -111,13 +118,52 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Other routes will be implemented in later tasks
 		http.NotFound(rw, r)
 	}
-	
-	s.logRequest(r, route, rw.statusCode, time.Since(start))
+
+	elapsed := time.Since(start)
+	s.observeRequest(route, elapsed)
+	s.logRequest(r, route, rw.statusCode, elapsed)
+}
+
+// observeRequest records the request/serving metrics of spec.md NFR-009:
+// the /logs.v3.json aggregate, and per-log aggregates for /<log>/... requests.
+// The log label is only set for logs in the archive index, so clients cannot
+// create series by requesting made-up log names.
+func (s *Server) observeRequest(route Route, d time.Duration) {
+	if s.metrics == nil {
+		return
+	}
+	if route.Kind == RouteLogListV3JSON {
+		s.metrics.ObserveLogListV3JSONRequest(d)
+		return
+	}
+	if route.Log == "" {
+		return
+	}
+	if _, ok := s.archiveIndex.LookupLog(route.Log); ok {
+		s.metrics.ObserveLogRequest(route.Log, d)
+	}
 }
 
 // isMethodAllowed returns true if the HTTP method is allowed (GET or HEAD).
 func (s *Server) isMethodAllowed(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead
+}
+
+// MetricsHandler serves /metrics (GET and HEAD) for a separate metrics
+// listener; see Config.HTTPMetricsAddr. Other paths return 404.
+func (s *Server) MetricsHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		if !s.isMethodAllowed(r.Method) {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleMetrics(w, r)
+	})
 }
 
 // handleMetrics serves GET /metrics via promhttp.
@@ -127,11 +173,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// For HEAD requests, use a response writer that discards the body
 	if r.Method == http.MethodHead {
 		headWriter := &headResponseWriter{ResponseWriter: w}
-		promhttp.Handler().ServeHTTP(headWriter, r)
+		s.metrics.Handler().ServeHTTP(headWriter, r)
 		return
 	}
 	
-	promhttp.Handler().ServeHTTP(w, r)
+	s.metrics.Handler().ServeHTTP(w, r)
 }
 
 // headResponseWriter wraps http.ResponseWriter to discard body for HEAD requests.
@@ -187,17 +233,9 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "checkpoint")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "checkpoint")
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -212,7 +250,7 @@ func (s *Server) handleCheckpoint(w http.ResponseWriter, r *http.Request, route 
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write checkpoint response", "log", route.Log, "error", err)
+			s.logger.Error("Failed to write checkpoint response", "log", sanitizeLogValue(route.Log), "error", err)
 		}
 	}
 }
@@ -231,17 +269,9 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	}
 
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, "log.v3.json")
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, "log.v3.json")
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -256,7 +286,7 @@ func (s *Server) handleLogV3JSON(w http.ResponseWriter, r *http.Request, route R
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write log.v3.json response", "log", route.Log, "error", err)
+			s.logger.Error("Failed to write log.v3.json response", "log", sanitizeLogValue(route.Log), "error", err)
 		}
 	}
 }
@@ -282,17 +312,9 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -307,12 +329,18 @@ func (s *Server) handleHashTile(w http.ResponseWriter, r *http.Request, route Ro
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write hash tile response", "log", route.Log, "level", route.TileLevel, "index", route.TileIndex, "error", err)
+			s.logger.Error("Failed to write hash tile response", "log", sanitizeLogValue(route.Log), "level", route.TileLevel, "index", route.TileIndex, "error", err)
 		}
 	}
 }
 
 // handleDataTile serves GET /<log>/tile/data/<N>[.p/<W>] per spec.md FR-002, FR-008, FR-008a.
+//
+// Deflate-compressed entries are sent as Content-Encoding: gzip by framing the
+// stored DEFLATE stream, with no inflate or recompression (see ZipReader.OpenEntryGzip).
+// static-ct-api requires clients to accept gzip on data tiles without negotiation,
+// so Accept-Encoding is not consulted. Setting CT_DATA_TILE_GZIP=false
+// (Config.DisableDataTileGzip) turns this off and data tiles are sent decompressed.
 func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Route) {
 	if s.zipReader == nil || s.archiveIndex == nil {
 		http.Error(w, "Server not fully initialized", http.StatusInternalServerError)
@@ -333,33 +361,86 @@ func (s *Server) handleDataTile(w http.ResponseWriter, r *http.Request, route Ro
 	}
 
 	zipPath := fmt.Sprintf("%s/%03d.zip", archiveLog.FolderPath, zipIndex)
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
+	if r.Method == http.MethodHead {
+		// HEAD: answered from the part index, without reading the entry.
+		size, gzip, err := s.statDataTile(r.Context(), zipPath, route.EntryPath)
+		if err != nil {
+			writeZipError(w, r, err)
 			return
 		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		setDataTileHeaders(w, size, gzip)
 		return
 	}
-	defer func() { _ = rc.Close() }()
 
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", immutableCacheControl)
-	if r.Method == http.MethodHead {
-		return // HEAD: no body
+	entry, err := s.openDataTile(r.Context(), zipPath, route.EntryPath)
+	if err != nil {
+		writeZipError(w, r, err)
+		return
 	}
+	defer func() { _ = entry.Close() }()
+	setDataTileHeaders(w, entry.Size, entry.Gzip)
 
 	bufp, _ := copyBufPool.Get().(*[]byte) //nolint:errcheck // pool New always returns *[]byte
 	defer copyBufPool.Put(bufp)
-	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
+	if _, err := io.CopyBuffer(w, entry, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write data tile response", "log", route.Log, "index", route.TileIndex, "error", err)
+			s.logger.Error("Failed to write data tile response", "log", sanitizeLogValue(route.Log), "index", route.TileIndex, "error", err)
 		}
+	}
+}
+
+// openDataTile opens a data tile entry, gzip-framed unless
+// Config.DisableDataTileGzip is set, in which case it is decompressed and its
+// size is the decompressed size from the part index, so GET and HEAD send the
+// same Content-Length.
+func (s *Server) openDataTile(ctx context.Context, zipPath, entryName string) (*Entry, error) {
+	if !s.cfg.DisableDataTileGzip {
+		return s.zipReader.OpenEntryGzip(ctx, zipPath, entryName)
+	}
+	size, err := s.zipReader.StatEntry(ctx, zipPath, entryName)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := s.zipReader.OpenEntry(ctx, zipPath, entryName)
+	if err != nil {
+		return nil, err
+	}
+	return &Entry{ReadCloser: rc, Size: size}, nil
+}
+
+// statDataTile returns the size and encoding a data tile would be sent with,
+// from the part index alone, honouring Config.DisableDataTileGzip.
+func (s *Server) statDataTile(ctx context.Context, zipPath, entryName string) (size int64, gzip bool, err error) {
+	if !s.cfg.DisableDataTileGzip {
+		return s.zipReader.StatEntryGzip(ctx, zipPath, entryName)
+	}
+	size, err = s.zipReader.StatEntry(ctx, zipPath, entryName)
+	return size, false, err
+}
+
+// setDataTileHeaders sets the response headers of a data tile. A negative
+// size (unknown) omits Content-Length.
+func setDataTileHeaders(w http.ResponseWriter, size int64, gzip bool) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", immutableCacheControl)
+	if gzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	if size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+}
+
+// writeZipError answers a ZipReader error: 404 for ErrNotFound, 503 for
+// ErrZipTemporarilyUnavailable, 500 otherwise.
+func writeZipError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, ErrZipTemporarilyUnavailable):
+		http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
+	default:
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
 	}
 }
 
@@ -378,17 +459,9 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 
 	// Issuers are in 000.zip
 	zipPath := archiveLog.FolderPath + "/000.zip"
-	rc, err := s.zipReader.OpenEntry(zipPath, route.EntryPath)
+	rc, err := s.zipReader.OpenEntry(r.Context(), zipPath, route.EntryPath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		if errors.Is(err, ErrZipTemporarilyUnavailable) {
-			http.Error(w, "Service temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		writeZipError(w, r, err)
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -403,7 +476,7 @@ func (s *Server) handleIssuer(w http.ResponseWriter, r *http.Request, route Rout
 	defer copyBufPool.Put(bufp)
 	if _, err := io.CopyBuffer(w, rc, *bufp); err != nil {
 		if s.logger != nil {
-			s.logger.Error("Failed to write issuer response", "log", route.Log, "fingerprint", route.IssuerFingerprint, "error", err)
+			s.logger.Error("Failed to write issuer response", "log", sanitizeLogValue(route.Log), "fingerprint", route.IssuerFingerprint, "error", err)
 		}
 	}
 }
@@ -440,21 +513,26 @@ func (s *Server) logRequest(r *http.Request, route Route, statusCode int, durati
 
 	attrs := []interface{}{
 		"method", r.Method,
-		"path", r.URL.Path,
+		"path", sanitizeLogValue(r.URL.Path),
+		// uri is the request target exactly as the client sent it (still
+		// percent-encoded, with the query), so probes such as
+		// /%2e%2e/etc/passwd can be told apart from the decoded path.
+		// All client-supplied values go through sanitizeLogValue.
+		"uri", sanitizeLogValue(r.RequestURI),
 		"status", statusCode,
 		"duration_ms", duration.Milliseconds(),
 	}
 
 	if route.Log != "" {
-		attrs = append(attrs, "log", route.Log)
+		attrs = append(attrs, "log", sanitizeLogValue(route.Log))
 	}
 
 	// Include X-Forwarded-* headers when present (for logging, not for URL formation)
 	if fwdHost := r.Header.Get("X-Forwarded-Host"); fwdHost != "" {
-		attrs = append(attrs, "x_forwarded_host", fwdHost)
+		attrs = append(attrs, "x_forwarded_host", sanitizeLogValue(fwdHost))
 	}
 	if fwdProto := r.Header.Get("X-Forwarded-Proto"); fwdProto != "" {
-		attrs = append(attrs, "x_forwarded_proto", fwdProto)
+		attrs = append(attrs, "x_forwarded_proto", sanitizeLogValue(fwdProto))
 	}
 
 	switch {
