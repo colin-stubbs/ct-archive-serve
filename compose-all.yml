@@ -11,7 +11,8 @@ volumes:
 
 services:
   ct-archive-serve:
-    image: ghcr.io/colin-stubbs/ct-archive-serve:latest
+    # IMAGE_TAG=test runs the build of the dev branch (see README "Image tags")
+    image: ghcr.io/colin-stubbs/ct-archive-serve:${IMAGE_TAG:-latest}
 
     ports:
       # Default: expose container port 8080 on host 8080.
