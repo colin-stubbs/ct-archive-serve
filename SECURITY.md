@@ -12,9 +12,16 @@ acknowledgement within a week.
 
 ## Supported versions
 
-Fixes go to the `dev` branch first and then to `main`. Only the latest `main`
-and the images built from it (`ghcr.io/colin-stubbs/ct-archive-serve:latest`
-and `:sha-<commit>`) are supported.
+| Version | Supported |
+|---------|-----------|
+| latest `1.x` release (image tags `1`, `1.x`, `1.x.y`) | yes |
+| `main` (image tag `latest`) | yes |
+| older `1.x` releases | no: upgrade to the latest `1.x` |
+| `dev` (image tag `test`) | no: for testing only |
+
+Fixes go to the `dev` branch first, then to `main`, and are released as a new
+patch or minor version. Release binaries carry SLSA build provenance; verify one
+with `gh attestation verify <archive>.tar.gz --repo colin-stubbs/ct-archive-serve`.
 
 ## Scope
 

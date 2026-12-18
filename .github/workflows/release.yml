@@ -1,0 +1,114 @@
+name: release
+
+# Builds ct-archive-serve binaries for a release tag and attaches them, with
+# checksums and SLSA build provenance, to the tag's GitHub release (created
+# with generated notes if it does not exist yet). Container images for the
+# same tag are built by image.yml.
+on:
+  push:
+    tags:
+      - "v*"
+  # Attach binaries to an existing release, e.g. one tagged before this
+  # workflow existed.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload assets
+      id-token: write # sign the provenance attestation
+      attestations: write
+    steps:
+      - name: Resolve tag
+        id: ver
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then tag="$INPUT_TAG"; else tag="$REF_NAME"; fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::release tags must look like v1.2.3 (got '$tag')"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ steps.ver.outputs.tag }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Build
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mtime="$(git log -1 --format=%cI)"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"; goarch="${target#*/}"
+            name="ct-archive-serve_${TAG}_${goos}_${goarch}"
+            mkdir -p "build/$name"
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "build/$name/ct-archive-serve" ./cmd/ct-archive-serve
+            cp LICENSE README.md CHANGES.md "build/$name/"
+            # Reproducible archive: fixed order, owner and mtime.
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$mtime" \
+              -C build -cf - "$name" | gzip -n > "dist/$name.tar.gz"
+          done
+          (cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Smoke test
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          bin="build/ct-archive-serve_${TAG}_linux_amd64/ct-archive-serve"
+          if ! "$bin" -h 2>&1 | grep -q -- '-version'; then
+            # Releases before -version existed (v1.0.0): just check it runs.
+            echo "::warning::${TAG} predates -version; checking -h only"
+            exit 0
+          fi
+          got="$("$bin" -version)"
+          echo "$got"
+          [ "$got" = "ct-archive-serve ${TAG}" ]
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Upload to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            prerelease=()
+            if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${prerelease[@]}"
+          fi
+          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber

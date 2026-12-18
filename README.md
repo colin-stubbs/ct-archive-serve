@@ -95,10 +95,14 @@ Images are built by `.github/workflows/image.yml` and pushed to `ghcr.io/colin-s
 
 | Tag | Built from |
 |-----|------------|
+| `1.2.3` and `v1.2.3` | release tag `v1.2.3`; never moves to another build of different code |
+| `1.2` | the newest `1.2.x` release |
+| `1` | the newest `1.x.y` release |
 | `latest` | `main` (latest release-ready code) |
 | `test` | `dev` (latest development code, for testing before it reaches `main`) |
-| `sha-<full commit sha>` | every pushed commit on `main` or `dev` |
-| `v*` | release tags |
+| `sha-<full commit sha>` | every pushed commit on `main` or `dev`, and release tags |
+
+Pin a release tag (`1.2.3`), or `1.2`/`1` to follow bug-fix or minor releases, rather than `latest`, which follows `main`. Pre-releases (`v1.3.0-rc.1`) get only their own tag. `ct-archive-serve -version`, the startup log line and the `ct_archive_serve_build_info` metric report the version an image was built as (the release tag, or `<branch>-<commit>` for branch builds), and so does the `org.opencontainers.image.version` label.
 
 Docker and Podman only fetch a tag when it is missing locally, so a tag you pulled earlier is not updated when a newer build is pushed. Pull it again before testing:
 
@@ -261,6 +265,7 @@ where `s3.env` holds `CT_ARCHIVE_S3_ACCESS_KEY_ID=...` and `CT_ARCHIVE_S3_SECRET
 ### CLI Flags
 
 - `-h`, `--help`: Show help and exit
+- `-version`: Print the version (`ct-archive-serve v1.2.3`) and exit
 - `-v`, `--verbose`: Also log successful (2xx) HTTP requests; by default only non-2xx requests are logged
 - `-d`, `--debug`: Enable debug logging (slog DEBUG level)
 - `-healthcheck`: GET `http://127.0.0.1:8080/logs.v3.json` and exit `0` if it answers `200` with a log list, `1` otherwise. The container image uses it as its `HEALTHCHECK`, since the image has no shell or curl
@@ -562,10 +567,19 @@ compose*.yml, systemd/       # Container and quadlet examples
 ### CI/CD
 
 - **CI** (`.github/workflows/ci.yml`, pull requests and pushes to `dev`/`main`): tests with `-race` and a coverage floor, golangci-lint (gosec included), govulncheck, trivy on the source tree, a 30s run of each fuzz target, and a build, smoke test and trivy scan of the container image
-- **Container images** (`.github/workflows/image.yml`, pushes to `dev`/`main` and `v*` tags): the amd64 image is scanned with trivy first and nothing is pushed on fixable HIGH/CRITICAL findings; the multi-platform image is then pushed to GHCR (`ghcr.io/colin-stubbs/ct-archive-serve`) with SBOM and SLSA provenance attestations and signed with cosign (keyless). See [SECURITY.md](SECURITY.md) to verify
+- **Container images** (`.github/workflows/image.yml`, pushes to `dev`/`main` and `v*` tags, tagged as in [Image tags](#image-tags)): the amd64 image is scanned with trivy first and nothing is pushed on fixable HIGH/CRITICAL findings; the multi-platform image is then pushed to GHCR (`ghcr.io/colin-stubbs/ct-archive-serve`) with SBOM and SLSA provenance attestations and signed with cosign (keyless). See [SECURITY.md](SECURITY.md) to verify
+- **Releases** (`.github/workflows/release.yml`, `v*` tags): builds static binaries for linux and darwin (amd64, arm64), attaches them with `checksums.txt` and SLSA build provenance to the tag's GitHub release, and creates the release with generated notes if it does not exist yet. `image.yml` publishes the release's images on the same tag (see [Image tags](#image-tags)). Both workflows can be run by hand (`workflow_dispatch`) with an existing tag to rebuild that release; that moves only the release's own tags, never `latest` or `test`
 - **Scheduled scans** (`.github/workflows/security.yml`, weekly): govulncheck, trivy on the source tree and on the published `latest` and `test` images, reported to code scanning
 - **CodeQL** (`.github/workflows/codeql.yml`) for Go and the workflows, and **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`)
 - **Dependabot** updates Go modules, workflow actions (pinned by commit SHA) and Dockerfile base images (pinned by digest), with PRs to `dev`
+
+### Releasing
+
+1. Merge `dev` into `main` and add a `## vX.Y.Z (date)` heading to `CHANGES.md` above the entries it releases.
+2. Tag `main` and push the tag: `git tag -a vX.Y.Z -m vX.Y.Z origin/main && git push origin vX.Y.Z`.
+3. `image.yml` publishes `X.Y.Z`, `vX.Y.Z`, `X.Y` and `X` and `release.yml` attaches the binaries to the GitHub release (creating it if needed; edit its notes afterwards, or create the release yourself before pushing the tag).
+
+Verify a binary with `gh attestation verify ct-archive-serve_vX.Y.Z_linux_amd64.tar.gz --repo colin-stubbs/ct-archive-serve`, and an image as in [SECURITY.md](SECURITY.md).
 
 ## Security
 
