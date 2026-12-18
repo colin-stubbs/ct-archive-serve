@@ -1,3 +1,14 @@
+## Unreleased
+
+* 2026-12-18 - Versioned releases: semver image tags, release binaries, version string
+
+- `ct-archive-serve -version` prints the version; it is also logged at startup and exported as `ct_archive_serve_build_info{version}`. Set at build time with `-ldflags "-X main.version=..."` (the image's `VERSION` build arg, `make build` uses `git describe`); falls back to the module version for `go install ...@vX.Y.Z` or `devel-<commit>`
+- image.yml: release tags `vX.Y.Z` now publish `X.Y.Z`, `X.Y` and `X` as well as `vX.Y.Z` (pre-releases only their own tag) and set `org.opencontainers.image.version`; `latest` stays `main` and is no longer moved by anything else. Can be run by hand with an existing tag to rebuild that release
+- New release.yml: on `v*` tags, builds static linux/darwin amd64/arm64 binaries, attaches them with `checksums.txt` and SLSA build provenance to the GitHub release (creating it if needed). Can be run by hand for an existing tag
+- SECURITY.md: supported versions table; README: release image tags and a Releasing section
+
+## v1.0.0 (2026-12-18)
+
 * 2026-12-18 - README: keeping gzip data tiles intact behind Traefik
 
 - New "Gzip data tiles through a proxy" section: Traefik (Go's HTTP client) gunzips data tiles for clients that send no `Accept-Encoding`, dropping `Content-Encoding` and `Content-Length`; a headers middleware setting `Accept-Encoding: gzip` on the upstream request stops it (labels and file-provider examples)

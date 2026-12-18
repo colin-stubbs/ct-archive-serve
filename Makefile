@@ -9,6 +9,9 @@ REGISTRY_IMAGE ?= $(REGISTRY)/$(IMAGE_NAME)
 
 BIN_DIR ?= bin
 
+# Version baked into the binary (ct-archive-serve -version)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
+
 help:
 	@echo "Targets:"
 	@echo "  test                  Run unit tests"
@@ -113,7 +116,7 @@ install-tools:
   
 build-ct-archive-serve:
 	@mkdir -p "$(BIN_DIR)"
-	go build -o "$(BIN_DIR)/ct-archive-serve" ./cmd/ct-archive-serve
+	go build -ldflags "-X main.version=$(VERSION)" -o "$(BIN_DIR)/ct-archive-serve" ./cmd/ct-archive-serve
 
 build-container:
 	@echo "🔨 Building Docker image..."
@@ -123,7 +126,7 @@ build-container:
 build-container-multi:
 	@echo "🔨 Building multi-platform Docker image..."
 	docker buildx create --use --name multi-builder || true
-	docker buildx build --platform linux/amd64,linux/arm64 -t $(REGISTRY_IMAGE):$(TAG) --load .
+	docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=$(VERSION) -t $(REGISTRY_IMAGE):$(TAG) --load .
 	@echo "✅ Multi-platform build completed"
 
 push-container-docker-hub:

@@ -44,6 +44,7 @@ type options struct {
 	debug       bool
 	help        bool
 	healthcheck bool
+	version     bool
 }
 
 // parseFlags parses the command line. Usage errors are written to stderr.
@@ -60,6 +61,7 @@ func parseFlags(args []string, stderr io.Writer) (options, *flag.FlagSet, error)
 	for _, name := range []string{"d", "debug"} {
 		fs.BoolVar(&o.debug, name, false, "Enable debug logging")
 	}
+	fs.BoolVar(&o.version, "version", false, "Print the version and exit")
 	fs.BoolVar(&o.healthcheck, "healthcheck", false, "Check that a server on this host's port 8080 serves /logs.v3.json, then exit 0 if it does and 1 if not (for container health checks)")
 	if err := fs.Parse(args); err != nil {
 		return o, fs, fmt.Errorf("parse flags: %w", err)
@@ -94,6 +96,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, addr stri
 	if opts.help {
 		return printHelp(stdout, fs)
 	}
+	if opts.version {
+		if _, werr := fmt.Fprintf(stdout, "ct-archive-serve %s\n", buildVersion()); werr != nil {
+			return fmt.Errorf("write version: %w", werr)
+		}
+		return nil
+	}
 	if opts.healthcheck {
 		return healthcheck(ctx, healthcheckURL(addr))
 	}
@@ -108,6 +116,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, addr stri
 
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	registerBuildInfo(reg, buildVersion())
 
 	// Background refresh loops stop when ctx is cancelled.
 	server, err := newServer(ctx, cfg, logger, reg)
@@ -272,7 +281,7 @@ func newHTTPServer(cfg ctarchiveserve.Config, handler http.Handler) *http.Server
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.Logger) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
-	logger.Info("Starting ct-archive-serve", "addr", ln.Addr().String())
+	logger.Info("Starting ct-archive-serve", "version", buildVersion(), "addr", ln.Addr().String())
 
 	select {
 	case err := <-errc:
@@ -373,3 +382,13 @@ const envHelp = "\nEnvironment Variables:\n\n" +
 	"    Serve /metrics on its own listener at this host:port instead of on :8080 (default: unset)\n" +
 	"    When set, /metrics on :8080 returns 404. Example: 127.0.0.1:9090 or :9090\n\n" +
 	"For more details, see README.md\n"
+
+// registerBuildInfo registers ct_archive_serve_build_info, a constant 1 whose
+// version label says which build is running.
+func registerBuildInfo(reg prometheus.Registerer, v string) {
+	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name:        "ct_archive_serve_build_info",
+		Help:        "Always 1; the version label is the version ct-archive-serve was built as.",
+		ConstLabels: prometheus.Labels{"version": v},
+	}, func() float64 { return 1 }))
+}
