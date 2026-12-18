@@ -374,6 +374,34 @@ curl -s -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: https' \
 
 If the proxied request still shows the internal name or `http://`, the proxy's address is not inside `CT_HTTP_TRUSTED_SOURCES` (or the proxy is not sending the headers). Request logs include `x_forwarded_host` and `x_forwarded_proto` for non-2xx responses, or for every request with `--verbose`, which shows what the proxy is sending.
 
+### Gzip data tiles through a proxy
+
+Data tiles are sent with `Content-Encoding: gzip` whether or not the client sends `Accept-Encoding`, as static-ct-api expects (see [Compression](#compression-zip-deflate-and-gzip)). A proxy must pass them through as they are. Check with a client that sends no `Accept-Encoding` (plain `curl`, without `--compressed`):
+
+```bash
+curl -s -o /dev/null -D - https://ct.example.org/<log>/tile/data/000 | grep -iE 'content-(encoding|length)'
+```
+
+**Traefik** (and other proxies written in Go) unzips them for such clients: Go's HTTP client adds `Accept-Encoding: gzip` to upstream requests that have none, then transparently decompresses the reply and drops `Content-Encoding` and `Content-Length`. Traefik has no `serversTransport` option to turn this off. Setting `Accept-Encoding` on the upstream request yourself stops it, so add a headers middleware to the router. With container labels (Docker or a Podman quadlet):
+
+```
+traefik.http.middlewares.ct-archive-gzip.headers.customrequestheaders.Accept-Encoding=gzip
+traefik.http.routers.<router>.middlewares=ct-archive-gzip
+```
+
+or in a file provider:
+
+```yaml
+http:
+  middlewares:
+    ct-archive-gzip:
+      headers:
+        customRequestHeaders:
+          Accept-Encoding: gzip
+```
+
+`ct-archive-serve` only ever gzips data tiles, so forcing the header changes nothing else. nginx passes gzip responses through unchanged unless `gunzip on;` is set.
+
 ## API Reference
 
 ### Endpoints
