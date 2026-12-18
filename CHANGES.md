@@ -1,3 +1,7 @@
+* 2026-12-18 - README: keeping gzip data tiles intact behind Traefik
+
+- New "Gzip data tiles through a proxy" section: Traefik (Go's HTTP client) gunzips data tiles for clients that send no `Accept-Encoding`, dropping `Content-Encoding` and `Content-Length`; a headers middleware setting `Accept-Encoding: gzip` on the upstream request stops it (labels and file-provider examples)
+
 * 2026-12-17 - Document image tags and how to test the dev build
 
 - README: new "Image tags" section (`latest` = `main`, `test` = `dev`, `sha-<commit>` per push, `v*` releases), why a previously pulled tag stays stale until `docker pull`, how to read the image's `org.opencontainers.image.revision` label, and that `docker compose build` shadows the registry image
